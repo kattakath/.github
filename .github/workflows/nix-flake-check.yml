@@ -17,6 +17,7 @@ name: nix-flake-check
 #       uses: kattakath/.github/.github/workflows/nix-flake-check.yml@<sha>
 #       # with:
 #       #   timeout-minutes: 120        # a heavy flake (default 30)
+#       #   all-systems-eval: true      # also evaluate darwin outputs (opt-in)
 #       #   runners: '["ubuntu-24.04-arm"]'
 #     gate:
 #       if: ${{ !cancelled() }}
@@ -43,6 +44,13 @@ on:
         description: Extra nix.conf lines, appended to the fleet's substituter lines.
         type: string
         default: ""
+      all-systems-eval:
+        description: >-
+          Also run `nix flake check --all-systems --no-build` first, so outputs for systems
+          no leg builds (darwin) are at least evaluated. Opt-in: a flake whose evaluation
+          reads build results (e.g. importNpmLock) fails it even when healthy.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,5 +73,8 @@ jobs:
             extra-substituters = https://kattakath.cachix.org
             extra-trusted-public-keys = kattakath.cachix.org-1:y/w6wnb4ZArdlbfWJ82c81uCXeYgG/sGDUYCszavmEw=
             ${{ inputs.extra-conf }}
+      - name: nix flake check --all-systems --no-build
+        if: inputs.all-systems-eval
+        run: nix flake check --all-systems --no-build
       - name: nix flake check
         run: nix flake check --print-build-logs

@@ -93,6 +93,9 @@ jobs:
   # The shared reusable this repo publishes, called by local path so its own CI tests it.
   flake-check:
     uses: ./.github/workflows/nix-flake-check.yml
+    # On here so the opt-in path runs in the repo that publishes it (this flake passes it).
+    with:
+      all-systems-eval: true
 
   gate:
     if: ${{ !cancelled() }}
