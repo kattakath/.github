@@ -14,7 +14,8 @@ GitHub offers one.**
 | `.github/workflows/nix-flake-check.yml` | Reusable. `nix flake check` on both Linux arches with Determinate Nix and the public kattakath Cachix (read-only). One copy for every flake repo; its header has the caller snippet, with `gate` kept top-level. |
 | `.github/workflows/status-labels.yml` | Reusable. Keeps `auto-merge` (green) and `merge-queue` (purple) labels in sync with the live PR state, so they show up in the PR list. Derived on every event, never trusted. Its header has the caller snippet. |
 | `rulesets/main.json`, `rulesets/merge-queue.json` | The default-branch ruleset: squash only, `gate` required (from GitHub Actions only), admin bypass. Plus the queue rule. |
-| `scripts/apply-ruleset.sh` | Makes a repo match the ruleset. Dry run by default. |
+| `scripts/apply-ruleset.sh` | Makes a repo match the ruleset, plus its landing settings and five security settings (private vulnerability reporting included). Dry run by default. |
+| `scripts/new-repo.sh` | Creates a public fleet repo that starts in shape: repo-kit's `init`, the first push, `apply-ruleset.sh --apply`, the CI bot secret for a user-owned repo (from the Keychain), and the nix-config entries to land next. |
 
 ## Community health defaults
 

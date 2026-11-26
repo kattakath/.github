@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Make one repo's default-branch ruleset match rulesets/main.json (plus merge-queue.json when
 # the repo can have a queue), and set the repo settings the landing flow needs, plus the
-# four security settings on a public repo.
+# five security settings on a public repo.
 #
 #   scripts/apply-ruleset.sh OWNER/REPO            # dry run: print the diff, change nothing
 #   scripts/apply-ruleset.sh OWNER/REPO --apply    # write it
@@ -85,7 +85,7 @@ if ! $apply; then echo "dry run: nothing changed (re-run with --apply)"; exit 0;
 gh api -X PATCH "repos/$repo" -F allow_auto_merge=true -F allow_squash_merge=true \
   -F delete_branch_on_merge=true --jq '"settings: auto_merge=\(.allow_auto_merge) squash=\(.allow_squash_merge) delete_branch=\(.delete_branch_on_merge)"'
 # Security settings, PUBLIC repos only: secret scanning and push protection are free there
-# and refused on a private repo without a paid plan. Nothing else owns these four, so a repo
+# and refused on a private repo without a paid plan. Nothing else owns these five, so a repo
 # set up here is the only place they are guaranteed on (2026-11-18: 5 of 16 had scanning off).
 if [ "$visibility" = public ]; then
   gh api -X PATCH "repos/$repo" --input - \
@@ -93,6 +93,10 @@ if [ "$visibility" = public ]; then
     <<<'{"security_and_analysis":{"secret_scanning":{"status":"enabled"},"secret_scanning_push_protection":{"status":"enabled"}}}'
   gh api -X PUT "repos/$repo/vulnerability-alerts" >/dev/null && echo "security: vulnerability alerts on"
   gh api -X PUT "repos/$repo/automated-security-fixes" >/dev/null && echo "security: Dependabot security updates on"
+  # The owner-default SECURITY.md (<owner>/.github) routes reports to the Security tab's
+  # "Report a vulnerability", which exists only with private vulnerability reporting on. An org
+  # repo also gets it from the org's default security configuration; a user repo has no default.
+  gh api -X PUT "repos/$repo/private-vulnerability-reporting" >/dev/null && echo "security: private vulnerability reporting on"
 else
   echo "security: skipped ($visibility repo)"
 fi
