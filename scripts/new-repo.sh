@@ -25,7 +25,9 @@ owner=${repo%%/*} name=${repo##*/}
 if [ "$owner/$name" != "$repo" ] || [ -z "$owner" ] || [ -z "$name" ]; then usage; fi
 [[ $name =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "error: '$name' is not kebab-case" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
-key_item=${CI_BOT_KEY_ITEM:-gh:github.com:ci-bot-app-key}   # nix-config modules/_lib/keychain-items.nix
+# The CI bot App's user-repo key: its own App key (rotates apart from the org secret and the
+# agenix copies), stored once with `secret set --no-export <item> < key.pem` (stdin, never argv).
+key_item=${CI_BOT_KEY_ITEM:-gh:github.com:ci-bot-app-key}
 
 if gh repo view "$repo" >/dev/null 2>&1; then echo "error: $repo already exists" >&2; exit 1; fi
 owner_type=$(gh api "users/$owner" --jq .type)
