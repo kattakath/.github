@@ -88,9 +88,29 @@ jobs:
           for o in $OUTCOMES; do [ "$o" = failure ] || { echo "::error::a negative case passed"; exit 1; }; done
           n=$(wc -w <<<"$OUTCOMES"); [ "$n" -eq 5 ] || { echo "::error::expected 5 cases, saw $n"; exit 1; }
 
+  # Every check on both Linux arches repo-kit targets: the devShell's toolchain, treefmt,
+  # and each generated file's drift check (files:<path>).
+  flake-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: nix flake check
+        run: nix flake check --print-build-logs
+
   gate:
     if: ${{ !cancelled() }}
-    needs: [lint, gate-cases]
+    needs: [lint, gate-cases, flake-check]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -98,4 +118,4 @@ jobs:
       - uses: ./actions/gate
         with:
           needs: ${{ toJSON(needs) }}
-          expect: '{"lint": true, "gate-cases": true}'
+          expect: '{"lint": true, "gate-cases": true, "flake-check": true}'

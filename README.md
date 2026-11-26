@@ -15,6 +15,35 @@ GitHub offers one.**
 | `rulesets/main.json`, `rulesets/merge-queue.json` | The default-branch ruleset: squash only, `gate` required (from GitHub Actions only), admin bypass. Plus the queue rule. |
 | `scripts/apply-ruleset.sh` | Makes a repo match the ruleset. Dry run by default. |
 
+## Community health defaults
+
+GitHub serves the files in [`.github/`](.github) to every public `kattakath` repository
+that has no copy of its own
+([GitHub docs](https://docs.github.com/en/communities/setting-up-your-project-for-healthy-contributions/creating-a-default-community-health-file)):
+
+| File | Purpose |
+|---|---|
+| [`CODE_OF_CONDUCT.md`](.github/CODE_OF_CONDUCT.md) | Contributor Covenant 3.0 |
+| [`CONTRIBUTING.md`](.github/CONTRIBUTING.md) | How to propose a change |
+| [`SECURITY.md`](.github/SECURITY.md) | How to report a vulnerability privately |
+| [`SUPPORT.md`](.github/SUPPORT.md) | Where questions go |
+| [`ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE) | Bug, feature and question forms |
+| [`pull_request_template.md`](.github/pull_request_template.md) | The pull request checklist |
+
+These files, plus `LICENSE`, `.envrc`, `.editorconfig` and `.devcontainer/devcontainer.json`,
+are **generated** by [repo-kit](https://github.com/ismailkattakath/repo-kit). The text is
+shared with [`ismailkattakath/.github`](https://github.com/ismailkattakath/.github), so change
+it in repo-kit, then:
+
+```sh
+nix flake update repo-kit
+nix run .#write-files
+nix flake check   # fails if any file differs from what repo-kit generates
+```
+
+The design is ADR-016 in
+[kattakath/nix-config](https://github.com/kattakath/nix-config/blob/main/docs/fleet-repo-shape-adr.md).
+
 ## The two tiers
 
 GitHub offers a merge queue only on **public repos owned by an organization**. The tier is
