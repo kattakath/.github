@@ -1,0 +1,69 @@
+name: nix-flake-check
+
+# Reusable: `nix flake check` on both Linux arches the fleet targets, for every repo with a
+# flake (repo-kit consumers get their drift checks, files:<path>, from it). ONE copy instead
+# of the same job pasted into 15 repos (measured 2026-11-26, kattakath/nix-config ADR-016).
+#
+# Determinate Nix, pinned like nix-config's own nix-ci-impl.yml: every fleet host runs it, so
+# CI checks the Nix that actually runs (nix-config moved to it 2026-09-21). Free, MIT, no
+# FlakeHub login; flakes on by default. The public kattakath Cachix is a read-only substituter
+# (no token): consumers fetch what the fleet already built.
+#
+# Caller snippet. Keep `gate` a TOP-LEVEL job in the caller: rulesets require a check named
+# exactly `gate`, and a job inside a called workflow reports as `<caller job> / <job>`.
+#
+#   jobs:
+#     flake-check:
+#       uses: kattakath/.github/.github/workflows/nix-flake-check.yml@<sha>
+#       # with:
+#       #   timeout-minutes: 120        # a heavy flake (default 30)
+#       #   runners: '["ubuntu-24.04-arm"]'
+#     gate:
+#       if: ${{ !cancelled() }}
+#       needs: [flake-check]
+#       runs-on: ubuntu-24.04
+#       steps:
+#         - uses: kattakath/.github/actions/gate@<sha>
+#           with:
+#             needs: ${{ toJSON(needs) }}
+#             expect: '{"flake-check": true}'
+
+on:
+  workflow_call:
+    inputs:
+      runners:
+        description: JSON array of runner labels, one matrix leg each.
+        type: string
+        default: '["ubuntu-24.04-arm", "ubuntu-24.04"]'
+      timeout-minutes:
+        description: Per-leg timeout.
+        type: number
+        default: 30
+      extra-conf:
+        description: Extra nix.conf lines, appended to the fleet's substituter lines.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/determinate-nix-action@16f94ba7aae399b9f9077c254b6719ec6de7e3e3 # v3.24.2
+        with:
+          extra-conf: |
+            extra-substituters = https://kattakath.cachix.org
+            extra-trusted-public-keys = kattakath.cachix.org-1:y/w6wnb4ZArdlbfWJ82c81uCXeYgG/sGDUYCszavmEw=
+            ${{ inputs.extra-conf }}
+      - name: nix flake check
+        run: nix flake check --print-build-logs

@@ -11,6 +11,7 @@ GitHub offers one.**
 | `actions/gate` | Composite action. Fails unless every job the caller's `gate` job needs ended **exactly** as expected: `success` where it should run, `skipped` where it shouldn't. |
 | `.github/workflows/auto-merge.yml` | Reusable. Arms squash auto-merge on same-repo, non-draft, non-Dependabot PRs, using a GitHub App token. |
 | `.github/workflows/arm-dependabot.yml` | Reusable. Arms Dependabot PRs from a schedule. A Dependabot-triggered run can't read the App key. |
+| `.github/workflows/nix-flake-check.yml` | Reusable. `nix flake check` on both Linux arches with Determinate Nix and the public kattakath Cachix (read-only). One copy for every flake repo; its header has the caller snippet, with `gate` kept top-level. |
 | `.github/workflows/status-labels.yml` | Reusable. Keeps `auto-merge` (green) and `merge-queue` (purple) labels in sync with the live PR state, so they show up in the PR list. Derived on every event, never trusted. Its header has the caller snippet. |
 | `rulesets/main.json`, `rulesets/merge-queue.json` | The default-branch ruleset: squash only, `gate` required (from GitHub Actions only), admin bypass. Plus the queue rule. |
 | `scripts/apply-ruleset.sh` | Makes a repo match the ruleset. Dry run by default. |
