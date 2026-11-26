@@ -26,7 +26,9 @@ if [ "$owner/$name" != "$repo" ] || [ -z "$owner" ] || [ -z "$name" ]; then usag
 [[ $name =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "error: '$name' is not kebab-case" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 # The CI bot App's user-repo key: its own App key (rotates apart from the org secret and the
-# agenix copies), stored once with `secret set --no-export <item> < key.pem` (stdin, never argv).
+# agenix copies). BASE64 on one line, because set-secret refuses a value with line breaks (the
+# Keychain would hand it back hex-encoded): stored once with
+#   base64 < key.pem | tr -d '\n' | secret set --no-export <item>      (stdin, never argv)
 key_item=${CI_BOT_KEY_ITEM:-gh:github.com:ci-bot-app-key}
 
 if gh repo view "$repo" >/dev/null 2>&1; then echo "error: $repo already exists" >&2; exit 1; fi
@@ -57,7 +59,7 @@ echo "== 4/5 CI bot secret"
 if [ "$owner_type" = User ]; then
   # shellcheck disable=SC2016  # expands inside sh -c, where secret exec put the value (never argv)
   secret exec CI_BOT_APP_PRIVATE_KEY="$key_item" -- \
-    sh -c 'printf %s "$CI_BOT_APP_PRIVATE_KEY" | gh secret set CI_BOT_APP_PRIVATE_KEY -R "$1"' _ "$repo"
+    sh -c 'printf %s "$CI_BOT_APP_PRIVATE_KEY" | base64 -d | gh secret set CI_BOT_APP_PRIVATE_KEY -R "$1"' _ "$repo"
   echo "set repo secret CI_BOT_APP_PRIVATE_KEY (from Keychain item $key_item)"
 else
   echo "org repo: inherits the $owner org secret and variable"
