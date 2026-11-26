@@ -22,7 +22,7 @@ usage() { echo "usage: $0 OWNER/NAME \"one-line description\"" >&2; exit 2; }
 [ $# -eq 2 ] || usage
 repo=$1 desc=$2
 owner=${repo%%/*} name=${repo##*/}
-[ "$owner/$name" = "$repo" ] && [ -n "$owner" ] && [ -n "$name" ] || usage
+if [ "$owner/$name" != "$repo" ] || [ -z "$owner" ] || [ -z "$name" ]; then usage; fi
 [[ $name =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "error: '$name' is not kebab-case" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 key_item=${CI_BOT_KEY_ITEM:-gh:github.com:ci-bot-app-key}   # nix-config modules/_lib/keychain-items.nix
