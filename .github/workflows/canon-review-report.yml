@@ -1,13 +1,13 @@
 name: canon-review-report
 run-name: "canon-review report: ${{ inputs.state }}"
 
-# The fleet canon review runs as a claude.ai CLOUD scheduled task (no Claude credential in
-# GitHub). When it finishes, it dispatches this workflow with its verdict, and issue-keeper
-# keeps ONE issue in step with it. So the issue logic has one copy (actions/issue-keeper)
-# and this repo holds no secret for it:
+# The fleet canon review runs ON DEMAND, outside GitHub (kattakath/skills canon-review; no
+# Claude credential here). When it finishes, it dispatches this workflow with its verdict,
+# and issue-keeper keeps ONE issue in step with it. So the issue logic has one copy
+# (actions/issue-keeper) and this repo holds no secret for it:
 #
 #   gh workflow run canon-review-report.yml -R kattakath/.github \
-#     -f state=problem -f body="$BODY" -f source=cloud   # or -f state=ok (body optional)
+#     -f state=problem -f body="$BODY"      # or -f state=ok (body optional)
 #
 # Validation: issue-keeper itself refuses an unknown state and `problem` with an empty body
 # before any API call (its tests: tests/issue-keeper-cases.sh). This file adds only the
@@ -36,12 +36,6 @@ on:
         type: string
         required: false
         default: ""
-      source:
-        description: "Who dispatched: cloud (the scheduled review; pings the heartbeat) or manual (never pings)"
-        type: choice
-        options: [manual, cloud]
-        required: false
-        default: manual
 
 permissions: {}
 
@@ -70,25 +64,3 @@ jobs:
           state: ${{ inputs.state }}
           body: ${{ inputs.body }}
           assignee-id: ${{ vars.OPERATOR_ID }}
-
-      # Dead man's switch (healthchecks.io, project `fleet`; registry: kattakath/nix-config
-      # fleet.heartbeats.kattakath-github-canon-review, daily, grace 12 h). It proves the
-      # cloud review still runs AND reports: a day with no dispatch, or a crashed one, alerts.
-      # Mirrors nix-config gitleaks.yml's "Heartbeat ping": `success()` pings OK, `failure()`
-      # pings /fail, a CANCELLED run pings neither (the check goes late instead of lying).
-      # Gated on `source: cloud`, which only the cloud task sends: a hand dispatch (default
-      # `manual`) never pings, so a manual test cannot mask a dead cloud scheduler.
-      # The ping key is part of the URL, so the URL is built here and never echoed.
-      - name: Heartbeat ping
-        if: github.event_name == 'workflow_dispatch' && inputs.source == 'cloud' && (success() || failure())
-        env:
-          PING_KEY: ${{ secrets.HC_PING_KEY }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          if [ -z "$PING_KEY" ]; then
-            echo "::notice::HC_PING_KEY unset - heartbeat skipped"
-            exit 0
-          fi
-          suffix=""
-          [ "$JOB_STATUS" = "success" ] || suffix="/fail"
-          curl -fsS -m 10 --retry 3 -o /dev/null "https://hc-ping.com/${PING_KEY}/kattakath-github-canon-review${suffix}"
