@@ -7,7 +7,7 @@ run-name: "canon-review report: ${{ inputs.state }}"
 # and this repo holds no secret for it:
 #
 #   gh workflow run canon-review-report.yml -R kattakath/.github \
-#     -f state=problem -f body="$BODY"      # or -f state=ok (body optional)
+#     -f state=problem -f body="$BODY" -f source=cloud   # or -f state=ok (body optional)
 #
 # Validation: issue-keeper itself refuses an unknown state and `problem` with an empty body
 # before any API call (its tests: tests/issue-keeper-cases.sh). This file adds only the
@@ -36,6 +36,12 @@ on:
         type: string
         required: false
         default: ""
+      source:
+        description: "Who dispatched: cloud (the scheduled review; pings the heartbeat) or manual (never pings)"
+        type: choice
+        options: [manual, cloud]
+        required: false
+        default: manual
 
 permissions: {}
 
@@ -70,11 +76,11 @@ jobs:
       # cloud review still runs AND reports: a day with no dispatch, or a crashed one, alerts.
       # Mirrors nix-config gitleaks.yml's "Heartbeat ping": `success()` pings OK, `failure()`
       # pings /fail, a CANCELLED run pings neither (the check goes late instead of lying).
-      # Gated on workflow_dispatch, the only event the cloud task sends (no `schedule` here).
-      # A hand dispatch also pings, so a manual test masks a dead scheduler for that day.
+      # Gated on `source: cloud`, which only the cloud task sends: a hand dispatch (default
+      # `manual`) never pings, so a manual test cannot mask a dead cloud scheduler.
       # The ping key is part of the URL, so the URL is built here and never echoed.
       - name: Heartbeat ping
-        if: github.event_name == 'workflow_dispatch' && (success() || failure())
+        if: github.event_name == 'workflow_dispatch' && inputs.source == 'cloud' && (success() || failure())
         env:
           PING_KEY: ${{ secrets.HC_PING_KEY }}
           JOB_STATUS: ${{ job.status }}
