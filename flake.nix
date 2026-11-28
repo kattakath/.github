@@ -29,6 +29,13 @@
           owner = "kattakath";
           conductContact = "ismail@kattakath.com";
         };
+        # .github/dependabot.yml comes from repo-kit's one generator (GitHub has no org-level
+        # or inherited dependabot.yml). Its 7-day cooldown matters more here than in most
+        # repos: the reusable workflows' action pins (create-github-app-token, checkout) run
+        # in every caller, so a compromised release yanked within a week never reaches them.
+        # A Dependabot bump that only rewrites `uses:` pins passes scripts/check-version.sh
+        # without a VERSION bump; callers get the new pins in the next release.
+        dependabot.enable = true;
       };
 
       perSystem =
