@@ -1,0 +1,66 @@
+name: canon-review-report
+run-name: "canon-review report: ${{ inputs.state }}"
+
+# The fleet canon review runs as a claude.ai CLOUD scheduled task (no Claude credential in
+# GitHub). When it finishes, it dispatches this workflow with its verdict, and issue-keeper
+# keeps ONE issue in step with it. So the issue logic has one copy (actions/issue-keeper)
+# and this repo holds no secret for it:
+#
+#   gh workflow run canon-review-report.yml -R kattakath/.github \
+#     -f state=problem -f body="$BODY"      # or -f state=ok (body optional)
+#
+# Validation: issue-keeper itself refuses an unknown state and `problem` with an empty body
+# before any API call (its tests: tests/issue-keeper-cases.sh). This file adds only the
+# dispatch-size rule below, which is this workflow's own contract.
+#
+# SIZE: "The maximum payload for `inputs` is 65,535 characters" (GitHub workflow syntax,
+# on.workflow_dispatch.inputs), so the dispatch itself refuses anything larger. The caller
+# keeps `body` at or under 60,000 characters, which leaves room for `state` and for the
+# footer issue-keeper adds when it opens the issue. Over the limit, the caller keeps its
+# findings in their ranked order, drops whole findings from the bottom until the body fits,
+# and ends with one line "…and N more findings (ranked below the cut)". Because the cut
+# depends only on the ranked list, the same findings give the same body, so issue-keeper's
+# "already says this" match still holds. A body over 60,000 fails here, loudly, not
+# half-posted.
+
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: "The review's verdict: ok closes the issue, problem opens or updates it"
+        type: choice
+        options: [ok, problem]
+        required: true
+      body:
+        description: "The review's stable report (at most 60,000 characters; required for problem)"
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: canon-review-report
+  cancel-in-progress: false # two quick dispatches must not race into two issues
+
+jobs:
+  keep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Body fits the dispatch contract
+        env:
+          BODY: ${{ inputs.body }}
+        run: |
+          n=${#BODY}
+          echo "body: $n characters"
+          [ "$n" -le 60000 ] || { echo "::error::body is $n characters; the limit is 60,000 (see this file's header for the cut rule)"; exit 1; }
+
+      - uses: kattakath/.github/actions/issue-keeper@a605631adbddd3bc935eda81ff2107f3616b40c6 # v1.0.2
+        with:
+          title: "canon-review: fleet drift"
+          state: ${{ inputs.state }}
+          body: ${{ inputs.body }}
+          assignee-id: ${{ vars.OPERATOR_ID }}
