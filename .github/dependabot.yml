@@ -1,0 +1,29 @@
+# Dependabot version updates: GitHub Actions only (this repo has no other package manifest).
+#
+# Same shape as kattakath/nix-config's dependabot.yml, the fleet's fullest copy: SHA pins
+# with a `# vX` comment, one grouped weekly PR, and a 7-day cooldown.
+#
+# The cooldown is a SUPPLY-CHAIN window: a compromised release yanked within a week never
+# becomes a SHA this repo pins. 7 days is the `default-days` zizmor's `dependabot-cooldown`
+# rule looks for. It matters more here than in most repos, because the reusable workflows'
+# pins (create-github-app-token, enable-pull-request-automerge, checkout) run in every caller.
+#
+# "/" covers .github/workflows. actions/gate and actions/issue-keeper have no `uses:` of
+# their own; a composite action that gains one needs its own directory entry here, or its
+# pins never move (measured in nix-config: 0 of 10 grouped bumps touched an unlisted one).
+#
+# A bump that only rewrites `uses:` pins passes scripts/check-version.sh without a VERSION
+# bump (Dependabot can't edit VERSION). Callers get it in the next release.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
