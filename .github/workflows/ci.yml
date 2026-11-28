@@ -32,7 +32,7 @@ jobs:
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
           ./actionlint -color
       - name: shellcheck scripts
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh actions/*/*.sh tests/*.sh
       - name: ruleset JSON parses
         run: jq -e '.rules | length > 0' rulesets/main.json && jq -e '.type == "merge_queue"' rulesets/merge-queue.json
 
@@ -88,6 +88,24 @@ jobs:
           for o in $OUTCOMES; do [ "$o" = failure ] || { echo "::error::a negative case passed"; exit 1; }; done
           n=$(wc -w <<<"$OUTCOMES"); [ "$n" -eq 5 ] || { echo "::error::expected 5 cases, saw $n"; exit 1; }
 
+  # issue-keeper against a stub gh that applies the real --jq filters, plus a mutation check
+  # (dropping the User-only assignee guard must fail the bot case). No token, no API call.
+  issue-keeper-cases:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash tests/issue-keeper-cases.sh
+      # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
+      # state=ok on a title no issue has is one read and no write.
+      - uses: ./actions/issue-keeper
+        with:
+          title: "issue-keeper smoke: no issue has this title"
+          state: ok
+
   # Every check on both Linux arches repo-kit targets: the devShell's toolchain, treefmt,
   # and each generated file's drift check (files:<path>).
   # The shared reusable this repo publishes, called by local path so its own CI tests it.
@@ -99,7 +117,7 @@ jobs:
 
   gate:
     if: ${{ !cancelled() }}
-    needs: [lint, gate-cases, flake-check]
+    needs: [lint, gate-cases, issue-keeper-cases, flake-check]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -107,4 +125,4 @@ jobs:
       - uses: ./actions/gate
         with:
           needs: ${{ toJSON(needs) }}
-          expect: '{"lint": true, "gate-cases": true, "flake-check": true}'
+          expect: '{"lint": true, "gate-cases": true, "issue-keeper-cases": true, "flake-check": true}'

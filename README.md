@@ -67,6 +67,7 @@ A new repo can start in shape instead: `scripts/new-repo.sh` (below). Measured f
 | Path | What it is |
 |---|---|
 | `actions/gate` | Composite action. Fails unless every job the caller's `gate` job needs ended **exactly** as expected: `success` where it should run, `skipped` where it shouldn't. |
+| `actions/issue-keeper` | Composite action. Keeps ONE open issue, matched by exact title, in step with a check: `state: problem` opens it, or comments once when `body` changes; `state: ok` closes it. `assignee-id` is assigned only if it resolves to a User account. Bad input fails before any API call. The caller job needs `issues: write`. |
 | `.github/workflows/auto-merge.yml` | Reusable. Arms squash auto-merge on same-repo, non-draft, non-Dependabot PRs, using a GitHub App token. |
 | `.github/workflows/arm-dependabot.yml` | Reusable. Arms Dependabot PRs from a schedule. A Dependabot-triggered run can't read the App key. |
 | `.github/workflows/nix-flake-check.yml` | Reusable. `nix flake check` on both Linux arches with Determinate Nix and the public kattakath Cachix (read-only). One copy for every flake repo; its header has the caller snippet, with `gate` kept top-level. |

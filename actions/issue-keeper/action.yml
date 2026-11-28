@@ -1,0 +1,55 @@
+name: issue-keeper
+description: >-
+  Keep ONE open issue in step with a check: open it (assigned only to a User account) while
+  the check reports a problem, comment once when the message changes, close it when the
+  check is ok. Bad input fails before any API call.
+
+# A step, not a reusable workflow: it runs after the caller's own check in the same job and
+# uses that job's token, so the caller job needs `permissions: issues: write`.
+# Logic: issue-keeper.sh. Stubbed-gh cases: tests/issue-keeper-cases.sh (run by ci.yml).
+
+inputs:
+  title:
+    description: 'Exact issue title; matched exactly against open issues, never by search.'
+    required: true
+  state:
+    description: '`problem` or `ok`. Anything else fails with no write.'
+    required: true
+  body:
+    description: >-
+      The message. Required when state is `problem`: it opens the issue or becomes the one
+      comment. Optional for `ok`, where it is the closing comment.
+    required: false
+    default: ''
+  details:
+    description: >-
+      Optional text added to the issue only when it is OPENED (a runbook, say). It is not
+      repeated in later comments and is not part of the "already says this" match.
+    required: false
+    default: ''
+  assignee-id:
+    description: >-
+      Optional numeric account id (e.g. vars.OPERATOR_ID), resolved to a login at run time
+      and assigned only when the account type is User. Empty, non-numeric, a failed lookup or
+      a Bot opens the issue unassigned (the last three with a warning).
+    required: false
+    default: ''
+  token:
+    description: 'Token for gh; the caller job needs `issues: write`.'
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Keep one issue in step
+      shell: bash
+      env:
+        TITLE: ${{ inputs.title }}
+        STATE: ${{ inputs.state }}
+        BODY: ${{ inputs.body }}
+        DETAILS: ${{ inputs.details }}
+        ASSIGNEE_ID: ${{ inputs.assignee-id }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+      run: bash "$GITHUB_ACTION_PATH/issue-keeper.sh"
