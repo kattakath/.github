@@ -56,6 +56,15 @@ jobs:
         with:
           client-id: ${{ inputs.client-id }}
           private-key: ${{ secrets.app-private-key }}
+          # Narrowed from the whole installation (which also grants actions, issues,
+          # self-hosted runners and workflows) to what the step below calls:
+          #   gh pr list            -> Pull requests: read (REST "List pull requests")
+          #   gh pr merge --auto    -> enablePullRequestAutoMerge; the merge itself needs
+          #                            Contents: write (REST "Merge a pull request"), and
+          #                            peter-evans/enable-pull-request-automerge documents
+          #                            `pull_requests: write` + `contents: write` for it
+          permission-contents: write
+          permission-pull-requests: write
 
       # Squash is the only method the shared ruleset allows. The author filter is exact
       # (`app/dependabot` is what `gh` renders for the App author), so other bot lanes are

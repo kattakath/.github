@@ -55,6 +55,11 @@ jobs:
         with:
           client-id: ${{ inputs.client-id }}
           private-key: ${{ secrets.app-private-key }}
+          # Narrowed from the whole installation to what enable-pull-request-automerge
+          # documents for its token: `pull_requests: write` + `contents: write` (the merge
+          # auto-merge performs needs Contents: write, REST "Merge a pull request").
+          permission-contents: write
+          permission-pull-requests: write
 
       # Idempotent: re-arming an armed PR is a no-op, so `synchronize` re-arms a PR GitHub
       # disarmed (a conflict, a failed required check, a queue ejection) once the fix lands.
