@@ -3,7 +3,7 @@
 # logic first lived in kattakath/skills (markup-lsp pin-watch.sh) and kattakath/nix-config
 # (bump-watch), where the two copies drifted; this file is now the one copy.
 #   problem, no open issue      -> create it (assigned only to a User account, else unassigned)
-#   problem, issue already says -> no write
+#   problem, issue already says -> no write (judged on the keeper's own posts, not replies)
 #   problem, a different word   -> ONE comment
 #   ok, open issue              -> close it with a comment
 #   ok, no issue                -> nothing
@@ -66,7 +66,15 @@ Kept by kattakath/.github/actions/issue-keeper (workflow: ${GITHUB_WORKFLOW:-unk
   exit 0
 fi
 
-last=$(gh issue view "$open" --json body,comments --jq '([.body] + [.comments[].body]) | last') ||
+# Compare with the keeper's OWN last word: the issue body plus comments by the issue's author
+# (the token that opened it). A human reply in between must not make the next run repost.
+# Author, not a hidden marker: issues opened before this version carry no marker.
+# gh names a bot differently in the two places (measured on bot-opened public issues):
+# the issue author is `app/github-actions`, a comment author is `github-actions`.
+# shellcheck disable=SC2016 # $me is a jq variable, not a shell one
+last=$(gh issue view "$open" --json author,body,comments --jq \
+  'def who: .author.login | sub("^app/"; "");
+   who as $me | ([.body] + [.comments[] | select(who == $me) | .body]) | last') ||
   bad "gh issue view #$open failed"
 case "$last" in
   *"$BODY"*) echo "issue #$open already says this" ;;

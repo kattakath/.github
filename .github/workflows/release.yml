@@ -1,0 +1,55 @@
+name: release
+
+# Callers pin this repo's actions and reusable workflows by SHA. What Dependabot does with a
+# SHA pin depends on tags here (dependabot-core github_actions update_checker.rb,
+# `latest_commit_sha`):
+#   - this repo has no version tag -> the pin is never bumped (`return unless latest_tag`)
+#   - the pinned SHA IS a tag      -> bumped tag to tag, respecting the caller's cooldown
+#   - the pinned SHA is untagged   -> bumped to the head of the branch that contains it
+# So every release here gets a `v<VERSION>` tag and a GitHub Release, and callers pin a
+# tagged SHA (`@<sha> # vX.Y.Z`), which their Dependabot then moves release to release.
+#
+# The version lives in ./VERSION: bump it in the commit that changes what callers get.
+# scripts/check-version.sh (run by ci) fails when caller-facing files changed without one.
+# Same shape as kattakath/skills release-tags.yml (version in a file, tag once, skip a
+# version that already has its tag), minus `claude plugin tag`, which only tags plugins.
+#
+# Runs only after ci passes on a push to main, so a red commit is never released.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Release VERSION at the commit ci passed, unless it is already tagged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          ver=$(gh api "repos/$GH_REPO/contents/VERSION?ref=$SHA" --jq .content | base64 -d | tr -d '[:space:]')
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION at $SHA is not X.Y.Z: '$ver'"; exit 1; }
+          tag="v$ver"
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag already exists; nothing to release"
+            exit 0
+          fi
+          gh release create "$tag" --target "$SHA" --title "$tag" --generate-notes
+          echo "released $tag at $SHA"

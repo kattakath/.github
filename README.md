@@ -59,6 +59,16 @@ Then:
 4. Open WIP PRs as **drafts**. `gate` goes green on a PR in seconds, so an armed PR is queued
    at once.
 
+**Pin a release, not a bare commit.** Write every `uses:` of this repo as
+`@<sha> # vX.Y.Z`, taking the SHA of a tag from [Releases](https://github.com/kattakath/.github/releases).
+Keep a `github-actions` entry in the repo's `dependabot.yml`:
+- A pin on a tagged SHA gets a bump PR for each new release.
+- A pin on an untagged SHA jumps to the head of `main` instead.
+- With no tag at all, a pin is never bumped.
+
+`release.yml` cuts a tag after `ci` passes on `main` whenever [`VERSION`](VERSION) is new. Bump
+`VERSION` in the commit that changes what callers get; `ci` fails if you forget.
+
 A new repo can start in shape instead: `scripts/new-repo.sh` (below). Measured failure modes:
 [`docs/reference/pitfalls.md`](docs/reference/pitfalls.md).
 

@@ -27,12 +27,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # scripts/check-version.sh diffs against the last release tag
       - name: actionlint (+ shellcheck over run blocks)
         run: |
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
           ./actionlint -color
       - name: shellcheck scripts
         run: shellcheck scripts/*.sh actions/*/*.sh tests/*.sh
+      - name: VERSION is X.Y.Z and bumped when caller-facing files change
+        run: bash scripts/check-version.sh
       - name: ruleset JSON parses
         run: jq -e '.rules | length > 0' rulesets/main.json && jq -e '.type == "merge_queue"' rulesets/merge-queue.json
 

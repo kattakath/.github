@@ -3,9 +3,10 @@
 # plugins/markup-lsp/tests/lock-parity-cases.sh (its 9 pin-watch cases), plus the input
 # checks and a mutation check that proves the User-only guard is load-bearing.
 #
-# The stub logs every call, serves FAKE_LIST for `issue list` and FAKE_LAST for `issue view`.
-# `api user/<id>` applies the caller's REAL --jq filter to FAKE_USER (a /users JSON), or fails
-# when FAKE_USER is unset, so the guard is tested, not mocked. Writes are create, comment and
+# The stub logs every call and serves FAKE_LIST for `issue list`. `issue view` and
+# `api user/<id>` apply the caller's REAL --jq filter: to FAKE_VIEW (issue JSON; FAKE_LAST
+# is shorthand for an issue with only a body) and to FAKE_USER (a /users JSON, or a failure
+# when unset). So the filters are tested, not mocked. Writes are create, comment and
 # close; the log says which happened.
 # Usage: tests/issue-keeper-cases.sh [script-under-test]
 set -u
@@ -20,7 +21,10 @@ cat >"$t/bin/gh" <<'EOF'
 echo "$*" >> "$LOG"
 case "$1 $2" in
   "issue list") printf '%s\n' "${FAKE_LIST:-[]}" ;;
-  "issue view") printf '%s\n' "${FAKE_LAST:-}" ;;
+  "issue view") # FAKE_VIEW (issue JSON), else an issue whose only text is FAKE_LAST
+    filter=.; while [ $# -gt 0 ]; do [ "$1" = --jq ] && filter=$2; shift; done
+    view=${FAKE_VIEW:-$(jq -n --arg b "${FAKE_LAST:-}" '{author: {login: "app/github-actions", is_bot: true}, body: $b, comments: []}')}
+    printf '%s\n' "$view" | jq -r "$filter" ;;
   "api user/"*)
     [ -n "${FAKE_USER:-}" ] || { echo "HTTP 404" >&2; exit 1; }
     filter=.; while [ $# -gt 0 ]; do [ "$1" = --jq ] && filter=$2; shift; done
@@ -34,7 +38,7 @@ MSG='nixpkgs is at aaaa here, bbbb in nix-config'
 PERSON='{"login":"someone","type":"User"}'
 OPEN="[{\"number\":7,\"title\":\"$T\"}]"
 
-# keep <name> <want-exit> <want-writes>; env: STATE BODY TITLE ASSIGNEE_ID FAKE_LIST FAKE_LAST FAKE_USER
+# keep <name> <want-exit> <want-writes>; env: STATE BODY DETAILS TITLE ASSIGNEE_ID FAKE_LIST FAKE_LAST FAKE_VIEW FAKE_USER
 keep() {
   local name=$1 want=$2 writes=$3 got w
   : >"$t/log"
@@ -59,7 +63,7 @@ check() { # check <name> <command...>: one extra assertion on the last run
 }
 lacks() { ! grep -q -- "$1" "$t/log"; }
 
-export STATE BODY DETAILS FAKE_LIST FAKE_LAST FAKE_USER
+export STATE BODY DETAILS FAKE_LIST FAKE_LAST FAKE_VIEW FAKE_USER
 
 # The 9 pin-watch cases.
 STATE=problem BODY=$MSG FAKE_USER=$PERSON FAKE_LIST='[]' keep "problem, no issue, id resolves: create" 0 "create"
@@ -90,28 +94,48 @@ check "non-numeric id assigned" lacks --assignee
 check "non-numeric id warns" grep -q '::warning' "$t/out"
 # `body: |` ends in a newline that $(gh issue view) strips: still the same message, no write.
 STATE=problem BODY="$MSG"$'\n' FAKE_LIST=$OPEN FAKE_LAST="$MSG" keep "same message, trailing newline: no write" 0 ""
+# A human reply after the keeper's word must not count as the keeper's last word.
+# The shape real gh returns for a bot (measured): `app/` on the issue author only.
+BOT='{"login":"app/github-actions","is_bot":true}'
+BOTC='{"login":"github-actions"}'
+HUMAN='{"login":"someone"}'
+VIEW_REPLY=$(jq -n --arg m "$MSG" --argjson b "$BOT" --argjson c "$BOTC" --argjson h "$HUMAN" \
+  '{author: $b, body: "older revs", comments: [{author: $c, body: $m}, {author: $h, body: "looking into it"}]}')
+STATE=problem BODY=$MSG FAKE_LIST=$OPEN FAKE_VIEW=$VIEW_REPLY keep "same message, then a human reply: no write" 0 ""
+VIEW_REPLY2=$(jq -n --arg m "$MSG" --argjson b "$BOT" --argjson h "$HUMAN" \
+  '{author: $b, body: "older revs", comments: [{author: $h, body: $m}]}')
+STATE=problem BODY=$MSG FAKE_LIST=$OPEN FAKE_VIEW=$VIEW_REPLY2 keep "only a human quoted the new message: one comment" 0 "comment"
 # details goes in the opening issue only, never in a comment.
 STATE=problem BODY=$MSG DETAILS='RUNBOOK-STEPS' FAKE_LIST='[]' keep "details: create" 0 "create"
 check "details missing from the opened issue" grep -q 'RUNBOOK-STEPS' "$t/log"
 STATE=problem BODY=$MSG DETAILS='RUNBOOK-STEPS' FAKE_LIST=$OPEN FAKE_LAST="older" keep "details: comment" 0 "comment"
 check "details repeated in a comment" lacks 'RUNBOOK-STEPS'
-# vars.OPERATOR_ID is not declared yet, so an empty id is the normal case: unassigned, no lookup.
+# An empty id (a caller that passes no vars.OPERATOR_ID, or a repo where it is unset) is not
+# an error: unassigned, no lookup.
 STATE=problem BODY=$MSG ASSIGNEE_ID='' FAKE_USER=$PERSON FAKE_LIST='[]' keep "empty id: create unassigned" 0 "create"
 check "empty id looked up a user" lacks 'api user/'
 check "empty id assigned" lacks --assignee
 
-# Mutation check: without the User guard the bot case MUST fail, or the case proves nothing.
-if [ -z "${ISSUE_KEEPER_MUTANT:-}" ]; then
-  sed 's/select(.type == "User") | //' "$sut" >"$t/mutant.sh"
+# Mutation checks: each guard, removed, MUST fail its case, or the case proves nothing.
+# mutant <what> <sed expression> <FAIL line it must produce>
+mutant() {
+  sed "$2" "$sut" >"$t/mutant.sh"
   if cmp -s "$sut" "$t/mutant.sh"; then
     fail=$((fail + 1))
-    echo "FAIL mutation: the User guard text was not found, so the mutant is unchanged"
-  elif ISSUE_KEEPER_MUTANT=1 bash "$0" "$t/mutant.sh" | grep -q '^FAIL a bot is not assigned$'; then
+    echo "FAIL mutation ($1): the text was not found, so the mutant is unchanged"
+  elif ISSUE_KEEPER_MUTANT=1 bash "$0" "$t/mutant.sh" | grep -qF -- "$3"; then
     pass=$((pass + 1))
   else
     fail=$((fail + 1))
-    echo "FAIL mutation: removing the User guard did not fail the bot case"
+    echo "FAIL mutation ($1): the mutant passed the case meant to catch it"
   fi
+}
+if [ -z "${ISSUE_KEEPER_MUTANT:-}" ]; then
+  mutant "no User guard" 's/select(.type == "User") | //' 'FAIL a bot is not assigned'
+  # shellcheck disable=SC2016 # a sed expression over jq text, not shell expansion
+  mutant "any author's comment" 's/\[.comments\[\] | select(who == $me) | .body\]/[.comments[].body]/' \
+    'FAIL same message, then a human reply: no write'
+  mutant "no app/ normalising" 's|sub("^app/"; "")|.|' 'FAIL same message, then a human reply: no write'
 fi
 
 echo "issue-keeper: $pass passed, $fail failed"
