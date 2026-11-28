@@ -63,8 +63,65 @@ jobs:
 
       # Idempotent: re-arming an armed PR is a no-op, so `synchronize` re-arms a PR GitHub
       # disarmed (a conflict, a failed required check, a queue ejection) once the fix lands.
-      - uses: peter-evans/enable-pull-request-automerge@a660677d5469627102a1c1e11409dd063606628d # v3.0.0
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          pull-request-number: ${{ github.event.pull_request.number }}
-          merge-method: squash
+      # A PR that is already CLEAN (ready_for_review or reopened after its checks passed)
+      # cannot be armed; on a base with no merge queue it is merged directly instead.
+      - id: land
+        name: Arm or merge this PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # ONE copy of this block lives in arm-dependabot.yml and auto-merge.yml (step id
+          # `land`); tests/land-cases.sh runs it against a stub gh and fails if they differ.
+          # PR_NUMBER set: that PR only. Empty: sweep every open Dependabot PR.
+          #   in the merge queue / auto-merge armed -> nothing to do
+          #   CLEAN, base has NO merge queue        -> merge now, pinned to the head commit,
+          #                                            only if its `gate` check succeeded
+          #                                            (GitHub refuses to ARM a clean PR:
+          #                                            "Pull request is in clean status")
+          #   anything else (BLOCKED, BEHIND, a queue base, UNSTABLE, HAS_HOOKS) -> arm
+          # Exit 1 after the sweep if any PR could not be armed or merged.
+          # shellcheck disable=SC2016 # GraphQL and jq variables, not shell ones
+          q='query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
+               pullRequests(states: OPEN, first: 100) { nodes {
+                 number isDraft author { login } headRefOid mergeStateStatus
+                 isInMergeQueue isMergeQueueEnabled autoMergeRequest { enabledAt }
+                 commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
+                   nodes { __typename ... on CheckRun { name conclusion } } } } } } } } } } }'
+          # shellcheck disable=SC2016
+          decide='.data.repository.pullRequests.nodes[]
+            | select(if $pr != "" then .number == ($pr | tonumber)
+                     else (.author.login == "dependabot" or .author.login == "app/dependabot") end)
+            | select(.isDraft | not)
+            | (.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // []) as $checks
+            | ([$checks[] | select(.name == "gate" and .conclusion == "SUCCESS")] | length > 0) as $gate
+            | if .isInMergeQueue then "\(.number) queued -"
+              elif .autoMergeRequest != null then "\(.number) armed -"
+              elif .mergeStateStatus == "UNKNOWN" then "\(.number) unknown -"
+              elif (.isMergeQueueEnabled | not) and .mergeStateStatus == "CLEAN" then
+                (if $gate then "\(.number) merge \(.headRefOid)" else "\(.number) wait -" end)
+              else "\(.number) arm -" end'
+          for try in 1 2 3; do # GitHub computes mergeStateStatus lazily: UNKNOWN on first read
+            plan=$(gh api graphql -f query="$q" -F o="${GH_REPO%%/*}" -F n="${GH_REPO#*/}" |
+              jq -r --arg pr "${PR_NUMBER:-}" "$decide")
+            grep -q ' unknown ' <<<"$plan" || break
+            [ "$try" = 3 ] || sleep "${LAND_RETRY_SECONDS:-10}"
+          done
+          [ -n "$plan" ] || { echo "no open PR to land"; exit 0; }
+          failed=0
+          while read -r n action oid; do
+            case "$action" in
+              queued) echo "#$n is in the merge queue" ;;
+              armed) echo "#$n is already armed" ;;
+              wait) echo "::warning::#$n is clean but its gate check has not succeeded; leaving it" ;;
+              merge)
+                echo "merging #$n (clean, no merge queue, gate passed)"
+                gh pr merge --squash --match-head-commit "$oid" "$n" || { echo "::warning::could not merge #$n"; failed=1; } ;;
+              *) # arm, or still unknown after the retries
+                echo "arming #$n"
+                gh pr merge --squash --auto "$n" || { echo "::warning::could not arm #$n"; failed=1; } ;;
+            esac
+          done <<<"$plan"
+          exit "$failed"

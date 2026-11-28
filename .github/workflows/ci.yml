@@ -103,6 +103,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash tests/issue-keeper-cases.sh
+      # The `land` step shared by arm-dependabot.yml and auto-merge.yml, extracted with the
+      # runner's preinstalled yq (v4), against a stub gh, plus its mutation checks.
+      - run: yq --version && bash tests/land-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper
