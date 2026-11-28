@@ -64,3 +64,25 @@ jobs:
           state: ${{ inputs.state }}
           body: ${{ inputs.body }}
           assignee-id: ${{ vars.OPERATOR_ID }}
+
+      # Dead man's switch (healthchecks.io, project `fleet`; registry: kattakath/nix-config
+      # fleet.heartbeats.kattakath-github-canon-review, daily, grace 12 h). It proves the
+      # cloud review still runs AND reports: a day with no dispatch, or a crashed one, alerts.
+      # Mirrors nix-config gitleaks.yml's "Heartbeat ping": `success()` pings OK, `failure()`
+      # pings /fail, a CANCELLED run pings neither (the check goes late instead of lying).
+      # Gated on workflow_dispatch, the only event the cloud task sends (no `schedule` here).
+      # A hand dispatch also pings, so a manual test masks a dead scheduler for that day.
+      # The ping key is part of the URL, so the URL is built here and never echoed.
+      - name: Heartbeat ping
+        if: github.event_name == 'workflow_dispatch' && (success() || failure())
+        env:
+          PING_KEY: ${{ secrets.HC_PING_KEY }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -z "$PING_KEY" ]; then
+            echo "::notice::HC_PING_KEY unset - heartbeat skipped"
+            exit 0
+          fi
+          suffix=""
+          [ "$JOB_STATUS" = "success" ] || suffix="/fail"
+          curl -fsS -m 10 --retry 3 -o /dev/null "https://hc-ping.com/${PING_KEY}/kattakath-github-canon-review${suffix}"
