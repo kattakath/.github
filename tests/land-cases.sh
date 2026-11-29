@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The `land` step of arm-dependabot.yml and auto-merge.yml against a stub gh, plus mutation
-# checks. The block is extracted from the workflow YAML with yq, so the cases test the code
-# that runs, and the two workflows must carry the SAME block (one copy, two homes).
+# The `land` step of arm-dependabot.yml, auto-merge.yml and update-flake-lock.yml against a
+# stub gh, plus mutation checks. The block is extracted from the workflow YAML with yq, so
+# the cases test the code that runs, and the three must carry the SAME block (one copy,
+# three homes).
 #
 # The stub serves FAKE_GQL for `api graphql` (a second read serves FAKE_GQL_LATER, to model
 # GitHub's lazy UNKNOWN merge state) and logs `pr merge` calls; FAKE_MERGE_FAIL makes that
@@ -25,15 +26,17 @@ check() { # check <name> <command...>: pass when the command succeeds
   if "$@"; then ok; else bad "$name"; fi
 }
 
-extract() { "$yq" '.jobs.arm.steps[] | select(.id == "land") | .run' "$1"; }
+extract() { "$yq" '.jobs[].steps[] | select(.id == "land") | .run' "$1"; }
 if [ -n "${1:-}" ]; then
   block=$1
 else
   block="$t/land.sh"
   extract "$wf/arm-dependabot.yml" >"$block"
-  extract "$wf/auto-merge.yml" >"$t/land-auto.sh"
   check "no land block in arm-dependabot.yml" test -s "$block"
-  check "arm-dependabot.yml and auto-merge.yml carry different land blocks" cmp -s "$block" "$t/land-auto.sh"
+  for other in auto-merge update-flake-lock; do
+    extract "$wf/$other.yml" >"$t/land-$other.sh"
+    check "$other.yml carries a different land block from arm-dependabot.yml" cmp -s "$block" "$t/land-$other.sh"
+  done
 fi
 
 mkdir -p "$t/bin"

@@ -1,0 +1,222 @@
+name: update-flake-lock
+
+# Reusable: bump a flake's inputs on a schedule and land the PR. Lifted from
+# kattakath/nix-config's .github/workflows/update-flake-lock.yml (the reference), so every
+# fleet flake repo has one thin caller instead of a copy.
+#   mint a CI-bot App token -> install Nix -> DeterminateSystems/update-flake-lock opens
+#   the bump PR -> the `land` step arms it (or merges it if already clean) -> heartbeat
+#
+# Call it from a scheduled workflow:
+#
+#   on:
+#     schedule:
+#       - cron: "23 4 * * 1"   # off the hour: GitHub delays and drops runs at :00
+#     workflow_dispatch:
+#   concurrency:
+#     group: update-flake-lock
+#     cancel-in-progress: true  # a newer run supersedes an older one; never two PRs
+#   permissions:
+#     contents: read
+#   jobs:
+#     lockfile:
+#       uses: kattakath/.github/.github/workflows/update-flake-lock.yml@<sha> # vX.Y.Z
+#       with:
+#         client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+#         # inputs-exclude: "nixos-hardware nixpkgs-claude-code"
+#         # heartbeat-slug: my-repo-update-flake-lock
+#       secrets:
+#         app-private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+#         # hc-ping-key: ${{ secrets.HC_PING_KEY }}
+#
+# WHY AN APP TOKEN, NOT `GITHUB_TOKEN`: a PR opened by GITHUB_TOKEN starts no workflow
+# runs, so the caller's CI (and its required `gate`) would never run on the bump PR.
+#
+# WHY ARMING LIVES HERE: auto-merge.yml skips bot-authored PRs by its callers' guards, and
+# widening those guards to the App's login loosens the fork boundary (nix-config's file
+# has the full measured history: #512, #506, #488, #487 sat unarmed). The `land` step is
+# the SAME block as arm-dependabot.yml and auto-merge.yml (tests/land-cases.sh fails if
+# the three differ), run for this one PR. Squash only: the shared ruleset allows no other
+# merge method, so there is no merge-method input.
+
+on:
+  workflow_call:
+    inputs:
+      client-id:
+        description: The CI App's client ID (a repo or org variable).
+        type: string
+        required: true
+      inputs-exclude:
+        description: >-
+          Space-separated root flake inputs to hold back (bumped by hand). Every other
+          root input is updated, computed from flake.lock at run time, so a new input is
+          included without editing the caller.
+        type: string
+        required: false
+        default: ""
+      pr-title:
+        description: The bump PR's title (the squash merge keeps it as the commit subject).
+        type: string
+        required: false
+        default: "flake.lock: bump flake inputs (automated nix flake update)"
+      commit-msg:
+        description: The bump commit's message.
+        type: string
+        required: false
+        default: "flake.lock: bump flake inputs"
+      pr-labels:
+        description: Comma-separated labels for the bump PR.
+        type: string
+        required: false
+        default: dependencies
+      heartbeat-slug:
+        description: >-
+          Optional healthchecks.io check slug. When set (with the hc-ping-key secret), a
+          SCHEDULED run pings it: success OK, failure /fail, cancelled neither.
+        type: string
+        required: false
+        default: ""
+    secrets:
+      app-private-key:
+        description: The CI App's private key.
+        required: true
+      hc-ping-key:
+        description: The healthchecks.io ping key (only with heartbeat-slug).
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  lockfile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          # Least privilege: pushing the bump branch needs contents, opening, labelling
+          # and arming the PR needs pull-requests (the same set as arm-dependabot.yml).
+          permission-contents: write
+          permission-pull-requests: write
+
+      # persist-credentials: false is safe here: create-pull-request (inside
+      # update-flake-lock, v8.1.1) writes its own auth header from its `token` input before
+      # it pushes (src/create-pull-request.ts "Configure auth" -> configureToken).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      # access-tokens: `nix flake update` re-resolves every unpinned github: input through
+      # the GitHub REST API; anonymous calls share 60/hr across the runner IP pool, an
+      # authenticated token gets 5000/hr.
+      - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            access-tokens = github.com=${{ steps.app-token.outputs.token }}
+
+      - id: updatable-inputs
+        env:
+          EXCLUDE: ${{ inputs.inputs-exclude }}
+        run: |
+          set -euo pipefail
+          inputs=$(jq -r --arg ex "$EXCLUDE" '($ex | split(" ") | map(select(. != ""))) as $skip
+            | .nodes[.root].inputs | keys[] | select(. as $k | $skip | index($k) | not)' flake.lock | paste -sd' ' -)
+          echo "updating: ${inputs:-(nothing: every input is held back)}"
+          echo "list=$inputs" >>"$GITHUB_OUTPUT"
+
+      # An EMPTY `inputs` makes update-flake-lock update every input, so when the exclude
+      # list holds back all of them the update step must not run at all.
+      - id: update
+        if: steps.updatable-inputs.outputs.list != ''
+        uses: DeterminateSystems/update-flake-lock@da03c0f078bc4b2c37ee4f7e072d34bf8f188bb3 # v29
+        with:
+          inputs: ${{ steps.updatable-inputs.outputs.list }}
+          token: ${{ steps.app-token.outputs.token }}
+          pr-title: ${{ inputs.pr-title }}
+          pr-labels: ${{ inputs.pr-labels }}
+          commit-msg: ${{ inputs.commit-msg }}
+
+      # No PR when every input was already fresh: the number is empty and this skips.
+      - id: land
+        name: Arm or merge the bump PR
+        if: steps.update.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.update.outputs.pull-request-number }}
+        run: |
+          set -euo pipefail
+          # ONE copy of this block lives in arm-dependabot.yml, auto-merge.yml and
+          # update-flake-lock.yml (step id `land`); tests/land-cases.sh runs it against a
+          # stub gh and fails if they differ.
+          # PR_NUMBER set: that PR only. Empty: sweep every open Dependabot PR.
+          #   in the merge queue / auto-merge armed -> nothing to do
+          #   CLEAN, base has NO merge queue        -> merge now, pinned to the head commit,
+          #                                            only if its `gate` check succeeded
+          #                                            (GitHub refuses to ARM a clean PR:
+          #                                            "Pull request is in clean status")
+          #   anything else (BLOCKED, BEHIND, a queue base, UNSTABLE, HAS_HOOKS) -> arm
+          # Exit 1 after the sweep if any PR could not be armed or merged.
+          # shellcheck disable=SC2016 # GraphQL and jq variables, not shell ones
+          q='query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
+               pullRequests(states: OPEN, first: 100) { nodes {
+                 number isDraft author { login } headRefOid mergeStateStatus
+                 isInMergeQueue isMergeQueueEnabled autoMergeRequest { enabledAt }
+                 commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
+                   nodes { __typename ... on CheckRun { name conclusion } } } } } } } } } } }'
+          # shellcheck disable=SC2016
+          decide='.data.repository.pullRequests.nodes[]
+            | select(if $pr != "" then .number == ($pr | tonumber)
+                     else (.author.login == "dependabot" or .author.login == "app/dependabot") end)
+            | select(.isDraft | not)
+            | (.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // []) as $checks
+            | ([$checks[] | select(.name == "gate" and .conclusion == "SUCCESS")] | length > 0) as $gate
+            | if .isInMergeQueue then "\(.number) queued -"
+              elif .autoMergeRequest != null then "\(.number) armed -"
+              elif .mergeStateStatus == "UNKNOWN" then "\(.number) unknown -"
+              elif (.isMergeQueueEnabled | not) and .mergeStateStatus == "CLEAN" then
+                (if $gate then "\(.number) merge \(.headRefOid)" else "\(.number) wait -" end)
+              else "\(.number) arm -" end'
+          for try in 1 2 3; do # GitHub computes mergeStateStatus lazily: UNKNOWN on first read
+            plan=$(gh api graphql -f query="$q" -F o="${GH_REPO%%/*}" -F n="${GH_REPO#*/}" |
+              jq -r --arg pr "${PR_NUMBER:-}" "$decide")
+            grep -q ' unknown ' <<<"$plan" || break
+            [ "$try" = 3 ] || sleep "${LAND_RETRY_SECONDS:-10}"
+          done
+          [ -n "$plan" ] || { echo "no open PR to land"; exit 0; }
+          failed=0
+          while read -r n action oid; do
+            case "$action" in
+              queued) echo "#$n is in the merge queue" ;;
+              armed) echo "#$n is already armed" ;;
+              wait) echo "::warning::#$n is clean but its gate check has not succeeded; leaving it" ;;
+              merge)
+                echo "merging #$n (clean, no merge queue, gate passed)"
+                gh pr merge --squash --match-head-commit "$oid" "$n" || { echo "::warning::could not merge #$n"; failed=1; } ;;
+              *) # arm, or still unknown after the retries
+                echo "arming #$n"
+                gh pr merge --squash --auto "$n" || { echo "::warning::could not arm #$n"; failed=1; } ;;
+            esac
+          done <<<"$plan"
+          exit "$failed"
+
+      # Dead man's switch, SCHEDULE ONLY: a manual run would mask a dead scheduler. The
+      # ping key is part of the URL, so the URL is built here and never echoed.
+      - name: Heartbeat ping
+        if: github.event_name == 'schedule' && inputs.heartbeat-slug != '' && (success() || failure())
+        env:
+          PING_KEY: ${{ secrets.hc-ping-key }}
+          SLUG: ${{ inputs.heartbeat-slug }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -z "$PING_KEY" ]; then
+            echo "::notice::hc-ping-key unset - heartbeat skipped"
+            exit 0
+          fi
+          suffix=""
+          [ "$JOB_STATUS" = "success" ] || suffix="/fail"
+          curl -fsS -m 10 --retry 3 -o /dev/null "https://hc-ping.com/${PING_KEY}/${SLUG}${suffix}"

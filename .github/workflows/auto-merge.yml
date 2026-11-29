@@ -73,8 +73,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          # ONE copy of this block lives in arm-dependabot.yml and auto-merge.yml (step id
-          # `land`); tests/land-cases.sh runs it against a stub gh and fails if they differ.
+          # ONE copy of this block lives in arm-dependabot.yml, auto-merge.yml and
+          # update-flake-lock.yml (step id `land`); tests/land-cases.sh runs it against a
+          # stub gh and fails if they differ.
           # PR_NUMBER set: that PR only. Empty: sweep every open Dependabot PR.
           #   in the merge queue / auto-merge armed -> nothing to do
           #   CLEAN, base has NO merge queue        -> merge now, pinned to the head commit,
