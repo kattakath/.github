@@ -96,6 +96,28 @@ done
 FAKE_REPO=$ORG_PUBLIC FAKE_RULESETS='[]' FAKE_FAIL="repos/$R/rulesets" run "failed ruleset POST" 1 --apply
 check "failed POST still set QUEUE_ENABLED" lacks 'variable set'
 
+# Bootstrap only: a repo whose default branch already has a ruleset (every repo nix-config's
+# infra/github manages) is refused in a dry run and in --apply, before any write.
+HAS='[{"id":7,"target":"branch"}]'
+for inc in '~DEFAULT_BRANCH' 'refs/heads/main' '~ALL'; do
+  ONE="{\"conditions\":{\"ref_name\":{\"include\":[\"$inc\"]}}}"
+  FAKE_REPO=$ORG_PUBLIC FAKE_RULESETS=$HAS FAKE_RULESET=$ONE FAKE_FAIL='' run "existing ruleset ($inc), dry run: refuse" 3
+  FAKE_REPO=$ORG_PUBLIC FAKE_RULESETS=$HAS FAKE_RULESET=$ONE FAKE_FAIL='' run "existing ruleset ($inc), --apply: refuse" 3 --apply
+  check "a refused repo was written to ($inc)" lacks ' -X '
+  check "a refused repo had QUEUE_ENABLED touched ($inc)" lacks 'variable '
+  check "the refusal does not point at github-apply ($inc)" grep -q 'github-apply' "$t/out"
+done
+# A ruleset on some other branch is not the default-branch ruleset: still a bootstrap.
+OTHER='{"conditions":{"ref_name":{"include":["refs/heads/release"]}}}'
+FAKE_REPO=$ORG_PUBLIC FAKE_RULESETS=$HAS FAKE_RULESET=$OTHER FAKE_FAIL='' run "ruleset on another branch: create" 0 --apply
+check "a ruleset on another branch blocked the create" has '-X POST repos/someone/new-repo/rulesets'
+check "an existing ruleset was updated" lacks '-X PUT repos/someone/new-repo/rulesets'
+# Tier B (a user's repo): no queue rule, and QUEUE_ENABLED is removed, never set.
+USER_PUBLIC=$(jq -c '.owner.type = "User"' <<<"$ORG_PUBLIC")
+FAKE_REPO=$USER_PUBLIC FAKE_RULESETS='[]' FAKE_FAIL='' run "apply, new user repo" 0 --apply
+check "a Tier B repo got QUEUE_ENABLED" lacks 'variable set'
+check "a Tier B repo kept a stale QUEUE_ENABLED" has 'variable delete QUEUE_ENABLED'
+
 # Mutation checks: the old `write && echo` form, put back, MUST pass a failed PUT, or the
 # cases above prove nothing. The mutant runs from a copy beside the real rulesets/.
 mutant() { # mutant <what> <sed expression> <FAIL line it must produce>
@@ -117,6 +139,8 @@ if [ -z "${APPLY_RULESET_MUTANT:-}" ]; then
     'FAIL failed PUT vulnerability-alerts: exit 0, want 1'
   mutant "private-vulnerability-reporting PUT && echo" 's|/private-vulnerability-reporting" >/dev/null\n *echo|/private-vulnerability-reporting" >/dev/null \&\& echo|' \
     'FAIL failed PUT private-vulnerability-reporting: exit 0, want 1'
+  mutant "no bootstrap refusal" 's|  exit 3\n|  :\n|' \
+    'FAIL existing ruleset (~DEFAULT_BRANCH), dry run: refuse: exit 0, want 3'
 fi
 
 echo "apply-ruleset: $pass passed, $fail failed"

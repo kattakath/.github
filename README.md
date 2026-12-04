@@ -53,10 +53,15 @@ Then:
 1. Add the `auto-merge`, `arm-dependabot` and `status-labels` callers. Each reusable file's
    header has the snippet.
 2. Land that change under the repo's current rules.
-3. Run `scripts/apply-ruleset.sh OWNER/REPO` and read the diff, then re-run with `--apply`.
+3. Run `scripts/apply-ruleset.sh OWNER/REPO` and read what it will create, then re-run with
+   `--apply`.
+   - It only bootstraps: it refuses a repo whose default branch already has a ruleset.
    - On Tier A it sets `QUEUE_ENABLED` only after the queue rule exists.
-   - It refuses to replace a ruleset that requires checks other than `gate`.
-4. Open WIP PRs as **drafts**. `gate` goes green on a PR in seconds, so an armed PR is queued
+4. From then on, `kattakath/nix-config`'s terranix github stack owns the ruleset, the landing
+   settings and `QUEUE_ENABLED`. Add the repo to `infra/github/repos.nix` and
+   `repo-settings.nix`, then run `github-plan` (imports only) and `github-apply`. A repo that
+   already has a ruleset goes straight to this step.
+5. Open WIP PRs as **drafts**. `gate` goes green on a PR in seconds, so an armed PR is queued
    at once.
 
 **Pin a release, not a bare commit.** Write every `uses:` of this repo as
@@ -84,7 +89,7 @@ A new repo can start in shape instead: `scripts/new-repo.sh` (below). Measured f
 | `.github/workflows/update-flake-lock.yml` | Reusable. Weekly flake input bump with the CI App token: `update-flake-lock` opens the PR and the shared `land` step arms or merges it. Optional `inputs-exclude` and a heartbeat. Its header has the caller snippet. |
 | `.github/workflows/status-labels.yml` | Reusable. Keeps `auto-merge` (green) and `merge-queue` (purple) labels in sync with the live PR state, so they show up in the PR list. Derived on every event, never trusted. Its header has the caller snippet. |
 | `rulesets/main.json`, `rulesets/merge-queue.json` | The default-branch ruleset: squash only, `gate` required (from GitHub Actions only), admin bypass. Plus the queue rule. |
-| `scripts/apply-ruleset.sh` | Makes a repo match the ruleset, plus its landing settings and its security settings (private vulnerability reporting included). Dry run by default. |
+| `scripts/apply-ruleset.sh` | Bootstraps a new repo: creates its first ruleset, its landing settings and its security settings (private vulnerability reporting included). Refuses a repo that already has a ruleset; nix-config's terranix github stack owns it from then on. Dry run by default. |
 | `scripts/new-repo.sh` | Creates a public fleet repo that starts in shape: repo-kit's `init`, the first push, `apply-ruleset.sh --apply`, the CI bot secret for a user-owned repo (from the Keychain), and the nix-config entries to land next. |
 
 ## Community health defaults

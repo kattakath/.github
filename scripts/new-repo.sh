@@ -8,8 +8,8 @@
 #   2. repo-kit's `init` app + `write-files`: flake, LICENSE, .envrc, .editorconfig,
 #      devcontainer (:1), .gitignore, the shared CI caller, Dependabot. First commit, pushed
 #      over SSH (it carries a workflow file; the gh token has no `workflow` scope).
-#   3. scripts/apply-ruleset.sh --apply — ruleset (gate), landing settings, five security
-#      settings incl. private vulnerability reporting.
+#   3. scripts/apply-ruleset.sh --apply (bootstrap only) — ruleset (gate), landing settings,
+#      five security settings incl. private vulnerability reporting.
 #   4. A USER-owned repo gets the CI bot App key as repo secret CI_BOT_APP_PRIVATE_KEY from
 #      the operator's Keychain via `secret exec` (never displayed). An org repo inherits the
 #      org secret and variable.
