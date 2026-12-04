@@ -91,12 +91,17 @@ if [ "$visibility" = public ]; then
   gh api -X PATCH "repos/$repo" --input - \
     --jq '"security: secret_scanning=\(.security_and_analysis.secret_scanning.status) push_protection=\(.security_and_analysis.secret_scanning_push_protection.status)"' \
     <<<'{"security_and_analysis":{"secret_scanning":{"status":"enabled"},"secret_scanning_push_protection":{"status":"enabled"}}}'
-  gh api -X PUT "repos/$repo/vulnerability-alerts" >/dev/null && echo "security: vulnerability alerts on"
-  gh api -X PUT "repos/$repo/automated-security-fixes" >/dev/null && echo "security: Dependabot security updates on"
+  # Each write on its own line, never `write && echo`: set -e ignores a failure on the left
+  # of `&&`, so that form reported success for a failed PUT (tests/apply-ruleset-cases.sh).
+  gh api -X PUT "repos/$repo/vulnerability-alerts" >/dev/null
+  echo "security: vulnerability alerts on"
+  gh api -X PUT "repos/$repo/automated-security-fixes" >/dev/null
+  echo "security: Dependabot security updates on"
   # The owner-default SECURITY.md (<owner>/.github) routes reports to the Security tab's
   # "Report a vulnerability", which exists only with private vulnerability reporting on. An org
   # repo also gets it from the org's default security configuration; a user repo has no default.
-  gh api -X PUT "repos/$repo/private-vulnerability-reporting" >/dev/null && echo "security: private vulnerability reporting on"
+  gh api -X PUT "repos/$repo/private-vulnerability-reporting" >/dev/null
+  echo "security: private vulnerability reporting on"
 else
   echo "security: skipped ($visibility repo)"
 fi
@@ -106,7 +111,8 @@ else
   gh api -X POST "repos/$repo/rulesets" --input - <<<"$desired" --jq '"created ruleset \(.id): \([.rules[].type] | join(","))"'
 fi
 if [ "$tier" = A ]; then
-  gh variable set QUEUE_ENABLED -R "$repo" --body true && echo "set QUEUE_ENABLED=true"
+  gh variable set QUEUE_ENABLED -R "$repo" --body true
+  echo "set QUEUE_ENABLED=true"
 else
   if gh variable delete QUEUE_ENABLED -R "$repo" 2>/dev/null; then echo "removed QUEUE_ENABLED"; fi
 fi

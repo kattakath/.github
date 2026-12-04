@@ -106,6 +106,8 @@ jobs:
       # The `land` step shared by arm-dependabot.yml and auto-merge.yml, extracted with the
       # runner's preinstalled yq (v4), against a stub gh, plus its mutation checks.
       - run: yq --version && bash tests/land-cases.sh
+      # scripts/apply-ruleset.sh against a stub gh: a failed write must stop the run.
+      - run: bash tests/apply-ruleset-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper
