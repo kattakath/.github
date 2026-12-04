@@ -124,9 +124,13 @@ jobs:
     with:
       all-systems-eval: true
 
+  # The shared gitleaks reusable, called by local path so its own CI tests it.
+  gitleaks:
+    uses: ./.github/workflows/gitleaks.yml
+
   gate:
     if: ${{ !cancelled() }}
-    needs: [lint, gate-cases, issue-keeper-cases, flake-check]
+    needs: [lint, gate-cases, issue-keeper-cases, flake-check, gitleaks]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -134,4 +138,4 @@ jobs:
       - uses: ./actions/gate
         with:
           needs: ${{ toJSON(needs) }}
-          expect: '{"lint": true, "gate-cases": true, "issue-keeper-cases": true, "flake-check": true}'
+          expect: '{"lint": true, "gate-cases": true, "issue-keeper-cases": true, "flake-check": true, "gitleaks": true}'

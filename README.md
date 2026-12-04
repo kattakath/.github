@@ -86,6 +86,7 @@ A new repo can start in shape instead: `scripts/new-repo.sh` (below). Measured f
 | `.github/workflows/auto-merge.yml` | Reusable. Arms squash auto-merge on same-repo, non-draft, non-Dependabot PRs, using a GitHub App token. |
 | `.github/workflows/arm-dependabot.yml` | Reusable. Arms Dependabot PRs from a schedule. A Dependabot-triggered run can't read the App key. |
 | `.github/workflows/nix-flake-check.yml` | Reusable. `nix flake check` on both Linux arches with upstream Nix (the fleet's Nix) and the public kattakath Cachix (read-only). One copy for every flake repo; its header has the caller snippet, with `gate` kept top-level. |
+| `.github/workflows/gitleaks.yml` | Reusable. The gitleaks CLI (pinned image, not the licence-gated action) over the whole history, `--redact`, with the repo's `.gitleaks.toml` when it has one. Its header has the caller snippet. |
 | `.github/workflows/update-flake-lock.yml` | Reusable. Weekly flake input bump with the CI App token: `update-flake-lock` opens the PR and the shared `land` step arms or merges it. Optional `inputs-exclude` and a heartbeat. Its header has the caller snippet. |
 | `.github/workflows/status-labels.yml` | Reusable. Keeps `auto-merge` (green) and `merge-queue` (purple) labels in sync with the live PR state, so they show up in the PR list. Derived on every event, never trusted. Its header has the caller snippet. |
 | `rulesets/main.json`, `rulesets/merge-queue.json` | The default-branch ruleset: squash only, `gate` required (from GitHub Actions only), admin bypass. Plus the queue rule. |
