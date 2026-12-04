@@ -4,10 +4,13 @@ name: nix-flake-check
 # flake (repo-kit consumers get their drift checks, files:<path>, from it). ONE copy instead
 # of the same job pasted into 15 repos (measured 2026-11-26, kattakath/nix-config ADR-016).
 #
-# Determinate Nix, pinned like nix-config's own nix-ci-impl.yml: every fleet host runs it, so
-# CI checks the Nix that actually runs (nix-config moved to it 2026-09-21). Free, MIT, no
-# FlakeHub login; flakes on by default. The public kattakath Cachix is a read-only substituter
-# (no token): consumers fetch what the fleet already built.
+# Upstream Nix through cachix/install-nix-action, the same action kattakath/nix-config's
+# nix-ci-impl.yml uses: every fleet host runs upstream Nix (nix-config ADR-018, 2026-11-27;
+# Determinate before that), so CI checks the Nix that actually runs. The pin is this repo's
+# own (the same SHA as update-flake-lock.yml); Dependabot moves it, so it can differ from
+# nix-config's for a while. Flakes are still experimental upstream, hence the
+# `experimental-features` line. The public kattakath Cachix is a read-only substituter (no
+# token): consumers fetch what the fleet already built.
 #
 # Caller snippet. Keep `gate` a TOP-LEVEL job in the caller: rulesets require a check named
 # exactly `gate`, and a job inside a called workflow reports as `<caller job> / <job>`.
@@ -67,9 +70,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
-          extra-conf: |
+          extra_nix_config: |
+            experimental-features = nix-command flakes
             extra-substituters = https://kattakath.cachix.org
             extra-trusted-public-keys = kattakath.cachix.org-1:y/w6wnb4ZArdlbfWJ82c81uCXeYgG/sGDUYCszavmEw=
             ${{ inputs.extra-conf }}
