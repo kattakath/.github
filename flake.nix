@@ -36,6 +36,8 @@
         # A Dependabot bump that only rewrites `uses:` pins passes scripts/check-version.sh
         # without a VERSION bump; callers get the new pins in the next release.
         dependabot.enable = true;
+        # .claude/settings.json: no AI attribution on commits or PRs (fleet audit A1).
+        claude.enable = true;
       };
 
       perSystem =

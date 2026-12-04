@@ -134,8 +134,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./actions/gate
+      # Fails when a commit in this event's range carries AI attribution (repo-kit's
+      # no-ai-trailer). Here, not in a local hook: squash merges skip every local hook.
+      # First: its own blob:none checkout must not replace the full one ./actions/gate reads.
+      - uses: ismailkattakath/repo-kit/actions/no-ai-trailer@2c2632e1fd3dd75283568120cfbb94b60dc8eef9 # 2026-12-04
+      - if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: ${{ !cancelled() }}
+        uses: ./actions/gate
         with:
           needs: ${{ toJSON(needs) }}
           expect: '{"lint": true, "gate-cases": true, "issue-keeper-cases": true, "flake-check": true, "gitleaks": true}'
