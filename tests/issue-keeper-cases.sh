@@ -94,6 +94,20 @@ check "non-numeric id assigned" lacks --assignee
 check "non-numeric id warns" grep -q '::warning' "$t/out"
 # `body: |` ends in a newline that $(gh issue view) strips: still the same message, no write.
 STATE=problem BODY="$MSG"$'\n' FAKE_LIST=$OPEN FAKE_LAST="$MSG" keep "same message, trailing newline: no write" 0 ""
+# A 60,000-char body (canon-review's limit) with trailing whitespace: trimmed to the exact
+# text, matched as "already says this", in under 2 s. The old extglob trim took minutes.
+BIG=$(for _ in $(seq 1000); do printf -- '- abc1234 TOWARD look first: diff evidence, words  words\twords\n'; done)
+BIG="${BIG:0:59988} END-OF-BODY" # 60,000 chars; a unique last line the checks can find
+check "the big body is 60,000 chars, not ${#BIG}" test "${#BIG}" -eq 60000
+s=$EPOCHREALTIME
+STATE=problem BODY="$BIG"$' \t\n \n' FAKE_LIST=$OPEN FAKE_LAST="$BIG" keep "60,000-char body, trailing whitespace: no write" 0 ""
+ms=$(((${EPOCHREALTIME/./} - ${s/./}) / 1000))
+check "60,000-char body took ${ms} ms, over 2000" test "$ms" -lt 2000
+STATE=problem BODY="$BIG"$' \t\n \n' FAKE_LIST=$OPEN FAKE_LAST="older" keep "60,000-char body, new message: one comment" 0 "comment"
+check "60,000-char comment kept trailing whitespace" grep -qxF -- "$(tail -n1 <<<"$BIG")" "$t/log"
+# Only whitespace at the end is trimmed: leading and inner whitespace stay.
+STATE=problem BODY=$'  lead\t inner  \n' FAKE_LIST=$OPEN FAKE_LAST="older" keep "inner whitespace kept: one comment" 0 "comment"
+check "trim touched leading or inner whitespace" grep -qF -- $'--body   lead\t inner' "$t/log"
 # A human reply after the keeper's word must not count as the keeper's last word.
 # The shape real gh returns for a bot (measured): `app/` on the issue author only.
 BOT='{"login":"app/github-actions","is_bot":true}'

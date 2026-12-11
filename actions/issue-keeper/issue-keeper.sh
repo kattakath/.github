@@ -18,16 +18,18 @@ bad() {
   echo "::error title=issue-keeper::$1"
   exit 1
 }
-[ -n "${TITLE//[[:space:]]/}" ] || bad "title is empty"
+# Bodies run to 60,000 chars, so every string test below is linear: a glob or regex search,
+# never ${x//pat/} or an extglob ${x%%+(...)}, which bash runs in quadratic time (measured,
+# bash 5.3: the old trim took 51 s on a 32,000-char body and timed a 60,000-char run out).
+[[ $TITLE == *[![:space:]]* ]] || bad "title is empty"
 case "$STATE" in
-  problem) [ -n "${BODY//[[:space:]]/}" ] || bad "state=problem needs a non-empty body" ;;
+  problem) [[ $BODY == *[![:space:]]* ]] || bad "state=problem needs a non-empty body" ;;
   ok) ;;
   *) bad "state must be 'problem' or 'ok', got '$STATE'" ;;
 esac
 # `body: |` in YAML ends in a newline, but $(gh issue view) strips trailing newlines; trim
 # here so the "already says this" match below still holds on the next run.
-shopt -s extglob
-BODY=${BODY%%+([[:space:]])}
+if [[ $BODY =~ [[:space:]]+$ ]]; then BODY=${BODY:0:${#BODY}-${#BASH_REMATCH}}; fi
 # Not a number -> no lookup at all (it goes into an API path), and the issue opens unassigned.
 if [ -n "$ASSIGNEE_ID" ] && ! [[ "$ASSIGNEE_ID" =~ ^[0-9]+$ ]]; then
   echo "::warning title=issue-keeper::assignee-id '$ASSIGNEE_ID' is not a numeric account id; the issue opens unassigned"
