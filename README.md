@@ -59,7 +59,7 @@ Then:
    - On Tier A it sets `QUEUE_ENABLED` only after the queue rule exists.
 4. From then on, `kattakath/nix-config`'s terranix github stack owns the ruleset, the landing
    settings and `QUEUE_ENABLED`. Add the repo to `infra/github/repos.nix` and
-   `repo-settings.nix`, then run `github-plan` (imports only) and `github-apply`. A repo that
+   `repo-settings.nix`, then run `github-plan` (imports only, plus a user repo's missing CI bot secret) and `github-apply`. A repo that
    already has a ruleset goes straight to this step.
 5. Open WIP PRs as **drafts**. `gate` goes green on a PR in seconds, so an armed PR is queued
    at once.
@@ -91,7 +91,7 @@ A new repo can start in shape instead: `scripts/new-repo.sh` (below). Measured f
 | `.github/workflows/status-labels.yml` | Reusable. Keeps `auto-merge` (green) and `merge-queue` (purple) labels in sync with the live PR state, so they show up in the PR list. Derived on every event, never trusted. Its header has the caller snippet. |
 | `rulesets/main.json`, `rulesets/merge-queue.json` | The default-branch ruleset: squash only, `gate` required (from GitHub Actions only), admin bypass. Plus the queue rule. |
 | `scripts/apply-ruleset.sh` | Bootstraps a new repo: creates its first ruleset, its landing settings and its security settings (private vulnerability reporting included). Refuses a repo that already has a ruleset; nix-config's terranix github stack owns it from then on. Dry run by default. |
-| `scripts/new-repo.sh` | Creates a public fleet repo that starts in shape: repo-kit's `init`, the first push, `apply-ruleset.sh --apply`, the CI bot secret for a user-owned repo (from the Keychain), and the nix-config entries to land next. |
+| `scripts/new-repo.sh` | Creates a public fleet repo that starts in shape: repo-kit's `init`, the first push, `apply-ruleset.sh --apply`, and the nix-config entries to land next (whose `github-apply` also sets a user-owned repo's CI bot secret from the Keychain). |
 
 ## Community health defaults
 
