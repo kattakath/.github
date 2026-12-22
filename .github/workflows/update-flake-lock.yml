@@ -31,8 +31,9 @@ name: update-flake-lock
 # WHY AN APP TOKEN, NOT `GITHUB_TOKEN`: a PR opened by GITHUB_TOKEN starts no workflow
 # runs, so the caller's CI (and its required `gate`) would never run on the bump PR.
 #
-# WHY ARMING LIVES HERE: auto-merge.yml skips bot-authored PRs by its callers' guards, and
-# widening those guards to the App's login loosens the fork boundary (nix-config's file
+# WHY ARMING LIVES HERE: auto-merge.yml arms only the operator's own PRs (its `arm` job
+# matches user.id == vars.OPERATOR_ID), so a bump PR the CI App opens is never armed
+# there, and widening that gate to the App loosens the fork boundary (nix-config's file
 # has the full measured history: #512, #506, #488, #487 sat unarmed). The `land` step is
 # the SAME block as arm-dependabot.yml and auto-merge.yml (tests/land-cases.sh fails if
 # the three differ), run for this one PR. Squash only: the shared ruleset allows no other
