@@ -1,8 +1,17 @@
 name: auto-merge
 
-# Reusable: arms squash auto-merge on a same-repo, non-draft, non-Dependabot PR. With a
-# merge queue on, "auto-merge" means "add to the queue once `gate` is green"; without one,
-# it merges. A fork's PR is never armed: a maintainer queues or merges it after review.
+# Reusable: arms squash auto-merge on a same-repo, non-draft PR AUTHORED BY THE OPERATOR.
+# With a merge queue on, "auto-merge" means "add to the queue once `gate` is green";
+# without one, it merges. Anyone else's PR (a fork, a bot such as the agent-sandbox App,
+# a collaborator) is never armed: a maintainer reviews it, then queues or merges it.
+#
+# WHY THE OPERATOR GATE. Without it, any same-repo PR merged itself on green CI with no
+# review, including one opened by an agent sandbox's App (kattakath/nix-apify#7, armed on
+# `ready_for_review`). The author is matched by IMMUTABLE NUMERIC ID (vars.OPERATOR_ID: an
+# org variable for kattakath/*, a repo variable on the operator's personal repos), never by
+# login, which can be renamed and re-registered by someone else. Unset, the variable is ""
+# and coerces to 0, which matches no account, so the gate fails CLOSED. Precedent:
+# kattakath/nix-config's auto-merge.yml (`auto-merge` job), same predicate.
 #
 # Call it from a `pull_request` workflow:
 #
@@ -46,7 +55,14 @@ permissions:
 
 jobs:
   arm:
-    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]'
+    # Same-repo head (a fork cannot read the App key anyway), not a draft, and the
+    # operator's own PR by numeric id. The id gate also excludes Dependabot; its own
+    # check stays as belt and braces (arm-dependabot.yml arms those).
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.pull_request.user.id == vars.OPERATOR_ID
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
