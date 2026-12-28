@@ -91,7 +91,7 @@ A new repo can start in shape instead: `scripts/new-repo.sh` (below). Measured f
 | `.github/workflows/status-labels.yml` | Reusable. Keeps `auto-merge` (green) and `merge-queue` (purple) labels in sync with the live PR state, so they show up in the PR list. Derived on every event, never trusted. Its header has the caller snippet. |
 | `rulesets/main.json`, `rulesets/merge-queue.json` | The default-branch ruleset: squash only, `gate` required (from GitHub Actions only), admin bypass. Plus the queue rule. |
 | `scripts/apply-ruleset.sh` | Bootstraps a new repo: creates its first ruleset, its landing settings and its security settings (private vulnerability reporting included). Refuses a repo that already has a ruleset; nix-config's terranix github stack owns it from then on. Dry run by default. |
-| `scripts/new-repo.sh` | Creates a public fleet repo that starts in shape: repo-kit's `init`, the first push, `apply-ruleset.sh --apply`, and the nix-config entries to land next (whose `github-apply` also sets a user-owned repo's CI bot secret from the Keychain). |
+| `scripts/new-repo.sh` | Creates a public fleet repo that starts in shape: repo-kit's `init` and a flake check first (a failed check creates nothing), then the create and the first push, `apply-ruleset.sh --apply`, and the nix-config entries to land next (whose `github-apply` also sets a user-owned repo's CI bot secret from the Keychain). |
 
 ## Community health defaults
 

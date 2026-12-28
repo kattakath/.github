@@ -4,10 +4,12 @@
 #   scripts/new-repo.sh OWNER/NAME "One line: what it is"
 #
 # Every step reuses an existing piece; this script only chains them:
-#   1. `gh repo create` — PUBLIC (private repos stay out of the fleet's public config).
-#   2. repo-kit's `init` app + `write-files`: flake, LICENSE, .envrc, .editorconfig,
-#      devcontainer (:1), .gitignore, the shared CI caller, Dependabot. First commit, pushed
-#      over SSH (it carries a workflow file; the gh token has no `workflow` scope).
+#   1. Build and check the first tree in a temp dir: repo-kit's `init` app + `write-files`
+#      (flake, LICENSE, .envrc, .editorconfig, devcontainer (:1), .gitignore, the shared CI
+#      caller, Dependabot), then `nix flake check`. Nothing exists on GitHub yet.
+#   2. `gh repo create` — PUBLIC (private repos stay out of the fleet's public config) — and
+#      the first push over SSH (it carries a workflow file; the gh token has no `workflow`
+#      scope).
 #   3. scripts/apply-ruleset.sh --apply (bootstrap only) — ruleset (gate), landing settings,
 #      five security settings incl. private vulnerability reporting.
 #   4. Prints the nix-config step: the repo's repo-settings.nix entry (read from the live
@@ -16,6 +18,17 @@
 #      repo the same github-apply also sets the CI bot App key secret CI_BOT_APP_PRIVATE_KEY
 #      from the Keychain (nix-config's ciBotKeyStep, which also re-sets it on a rotation).
 #      An org repo inherits the org secret and variable.
+#
+# CHECK FIRST, THEN CREATE: every check (arguments, the LICENSE holder, the built tree's flake
+# check) runs before the first write to GitHub, so a failed check leaves nothing public.
+# RE-RUNNABLE: each step skips what is already done, so after a failure (network, a push) the
+# same command resumes instead of stopping at "already exists":
+#   - exists, PUBLIC, no branch        -> skip the create, push the first commit;
+#   - exists with a branch             -> skip steps 1-2 (never overwrite a pushed tree);
+#   - already has its ruleset          -> step 3's exit 3 means done, go on to step 4;
+#   - exists but is not PUBLIC         -> refuse (exit 1): not a fleet repo.
+# Rejected: deleting the repo when a later step fails — a destructive call inside a script
+# that may run unattended, and it would throw away a push that did land.
 set -euo pipefail
 
 usage() { echo "usage: $0 OWNER/NAME \"one-line description\"" >&2; exit 2; }
@@ -26,28 +39,49 @@ if [ "$owner/$name" != "$repo" ] || [ -z "$owner" ] || [ -z "$name" ]; then usag
 [[ $name =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "error: '$name' is not kebab-case" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 
-if gh repo view "$repo" >/dev/null 2>&1; then echo "error: $repo already exists" >&2; exit 1; fi
-holder=$(git config user.name)
-[ -n "$holder" ] || { echo "error: git config user.name is empty (it becomes the LICENSE holder)" >&2; exit 1; }
+# Where the repo stands: absent, empty (created, nothing pushed) or pushed.
+state=absent
+if visibility=$(gh repo view "$repo" --json visibility --jq .visibility 2>/dev/null); then
+  [ "$visibility" = PUBLIC ] || { echo "error: $repo exists and is $visibility; a fleet repo is PUBLIC" >&2; exit 1; }
+  if [ "$(gh api "repos/$repo/branches" --jq length)" = 0 ]; then state=empty; else state=pushed; fi
+fi
+echo "$repo: $state"
 
-echo "== 1/4 create $repo (public)"
-gh repo create "$repo" --public --description "$desc" --disable-wiki >/dev/null
-echo "created https://github.com/$repo"
+if [ "$state" != pushed ]; then
+  holder=$(git config user.name || true)
+  [ -n "$holder" ] || { echo "error: git config user.name is empty (it becomes the LICENSE holder)" >&2; exit 1; }
 
-echo "== 2/4 repo-kit init + write-files, first push"
-work=$(mktemp -d)
-git -C "$work" init -q -b main
-(cd "$work" && nix run github:ismailkattakath/repo-kit#init -- "$name" "$(date +%Y)" "$holder" "$desc")
-git -C "$work" add -A
-(cd "$work" && nix run .#write-files >/dev/null)
-git -C "$work" add -A
-(cd "$work" && nix flake check >/dev/null) || { echo "error: the new repo's flake check failed in $work" >&2; exit 1; }
-git -C "$work" commit -q -m "repo: start in the fleet shape (repo-kit)"
-git -C "$work" push -q "git@github.com:$repo.git" HEAD:main
-echo "pushed $(git -C "$work" rev-parse --short HEAD) ($work)"
+  echo "== 1/4 repo-kit init + write-files + flake check (local; nothing created yet)"
+  work=$(mktemp -d)
+  git -C "$work" init -q -b main
+  (cd "$work" && nix run github:ismailkattakath/repo-kit#init -- "$name" "$(date +%Y)" "$holder" "$desc")
+  git -C "$work" add -A
+  (cd "$work" && nix run .#write-files >/dev/null)
+  git -C "$work" add -A
+  (cd "$work" && nix flake check >/dev/null) || { echo "error: the new repo's flake check failed in $work; nothing was created" >&2; exit 1; }
+  git -C "$work" commit -q -m "repo: start in the fleet shape (repo-kit)"
+
+  echo "== 2/4 create $repo (public) and push"
+  if [ "$state" = absent ]; then
+    gh repo create "$repo" --public --description "$desc" --disable-wiki >/dev/null
+    echo "created https://github.com/$repo"
+  else
+    echo "exists with no branch: skipping the create"
+  fi
+  git -C "$work" push -q "git@github.com:$repo.git" HEAD:main
+  echo "pushed $(git -C "$work" rev-parse --short HEAD) ($work)"
+else
+  echo "== 1-2/4 skipped: $repo already has a pushed branch"
+fi
 
 echo "== 3/4 ruleset, landing and security settings"
-"$here/scripts/apply-ruleset.sh" "$repo" --apply
+rc=0
+"$here/scripts/apply-ruleset.sh" "$repo" --apply || rc=$?
+case $rc in
+  0) ;;
+  3) echo "already bootstrapped: its default branch has a ruleset" ;;
+  *) exit "$rc" ;;
+esac
 
 echo "== 4/4 nix-config: add these, then github-plan and github-apply"
 ruleset_id=$(gh api "repos/$repo/rulesets" --jq '.[] | select(.target == "branch") | .id' | head -1)

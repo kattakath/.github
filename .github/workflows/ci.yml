@@ -108,6 +108,8 @@ jobs:
       - run: yq --version && bash tests/land-cases.sh
       # scripts/apply-ruleset.sh against a stub gh: a failed write must stop the run.
       - run: bash tests/apply-ruleset-cases.sh
+      # scripts/new-repo.sh against stub gh/nix/git push: check before create, then resume.
+      - run: bash tests/new-repo-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper
