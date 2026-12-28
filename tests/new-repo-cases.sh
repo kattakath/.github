@@ -3,7 +3,8 @@
 # network, nothing created.
 #
 # The stubs log every call. gh answers `repo view` from FAKE_VIS (empty = the repo does not
-# exist) and `api repos/<r>/branches` from FAKE_BRANCHES (a count). nix fails `flake check`
+# exist), `api repos/<r>/branches` from FAKE_BRANCHES (a count; `fail` = the call fails) and
+# the tip's subject from FAKE_TIP (default: the script's own first commit). nix fails `flake check`
 # when FAKE_FLAKE_FAIL=1 and writes one file for repo-kit's `init`. git logs and swallows
 # `push` and answers `config user.name`; every other git call runs the real git. The script
 # runs from a copy beside a stub apply-ruleset.sh that exits FAKE_APPLY_RC.
@@ -28,7 +29,8 @@ echo "gh $*" >> "$LOG"
 case "$1 $2" in
   "repo view") [ -n "${FAKE_VIS:-}" ] || exit 1; echo "$FAKE_VIS" ;;
   "repo create") ;;
-  "api repos/"*/branches) echo "${FAKE_BRANCHES:-0}" ;;
+  "api repos/"*/branches) [ "${FAKE_BRANCHES:-0}" = fail ] && exit 1; echo "${FAKE_BRANCHES:-0}" ;;
+  "api repos/"*/commits/HEAD) echo "${FAKE_TIP-repo: start in the fleet shape (repo-kit)}" ;;
   "api repos/"*/rulesets) echo 7 ;;
   "api repos/"*) echo '    "x" = { };' ;;
   *) echo "stub gh: unexpected: $*" >&2; exit 64 ;;
@@ -53,9 +55,9 @@ exec "$real_git" "\$@"
 EOF
 chmod +x "$t/bin/"* "$t/tree/scripts/"*.sh
 export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid
-export FAKE_VIS FAKE_BRANCHES FAKE_FLAKE_FAIL FAKE_APPLY_RC
+export FAKE_VIS FAKE_BRANCHES FAKE_FLAKE_FAIL FAKE_APPLY_RC FAKE_TIP
 
-# run <name> <want-exit>; env: FAKE_VIS FAKE_BRANCHES FAKE_FLAKE_FAIL FAKE_APPLY_RC
+# run <name> <want-exit>; env: FAKE_VIS FAKE_BRANCHES FAKE_FLAKE_FAIL FAKE_APPLY_RC FAKE_TIP
 run() {
   local name=$1 want=$2 got
   : >"$t/log"
@@ -112,6 +114,16 @@ FAKE_VIS=PUBLIC FAKE_BRANCHES=1 FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=1 run "apply-rul
 FAKE_VIS=PRIVATE FAKE_BRANCHES=1 FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=0 run "private repo: refuse" 1
 check "a private repo was written to" lacks 'apply-ruleset'
 
+# A pushed repo this script did not start (another tip) and with no ruleset: refuse, no write.
+FAKE_VIS=PUBLIC FAKE_BRANCHES=1 FAKE_TIP='someone else' FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=0 run "foreign repo, no ruleset: refuse" 1
+check "a foreign repo was bootstrapped" lacks 'apply-ruleset someone/new-repo --apply'
+# The same foreign repo, already bootstrapped: the dry run's exit 3 lets step 4 print.
+FAKE_VIS=PUBLIC FAKE_BRANCHES=1 FAKE_TIP='someone else' FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=3 run "foreign repo, bootstrapped: print" 0
+check "a bootstrapped foreign repo got --apply" lacks 'apply-ruleset someone/new-repo --apply'
+# A failed branch lookup stops the run; it never reads as "pushed".
+FAKE_VIS=PUBLIC FAKE_BRANCHES=fail FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=0 run "branch lookup fails" 1
+check "a failed branch lookup went on to apply-ruleset" lacks 'apply-ruleset'
+
 # Mutation checks: each guard, removed, MUST fail a case above, or the cases prove nothing.
 mutant() { # mutant <what> <sed expression> <FAIL line it must produce>
   sed "$2" "$sut" >"$t/mutant.sh" # one-line edits: plain sed, so BSD and GNU sed agree
@@ -133,6 +145,10 @@ if [ -z "${NEW_REPO_MUTANT:-}" ]; then
     'FAIL bootstrapped repo: resume: exit 3, want 0'
   mutant "no pushed-repo skip" 's|if \[ "$state" != pushed \]; then|if true; then|' \
     'FAIL a pushed repo was pushed over'
+  mutant "every pushed repo counts as ours" 's|\[ "$tip" = "$FIRST_COMMIT" \] \|\| ours=false|:|' \
+    'FAIL a foreign repo was bootstrapped'
+  mutant "a failed branch count is swallowed" 's|--jq length)$|--jq length \|\| true)|' \
+    'FAIL branch lookup fails: exit 0, want 1'
 fi
 
 echo "new-repo: $pass passed, $fail failed"

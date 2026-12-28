@@ -27,6 +27,10 @@
 #   - exists with a branch             -> skip steps 1-2 (never overwrite a pushed tree);
 #   - already has its ruleset          -> step 3's exit 3 means done, go on to step 4;
 #   - exists but is not PUBLIC         -> refuse (exit 1): not a fleet repo.
+# NOT SOMEONE ELSE'S REPO: a pushed repo is bootstrapped only when its default-branch tip is
+# this script's own first commit (FIRST_COMMIT). Any other pushed repo (a mistyped name, a repo
+# made by hand) must already have its ruleset (apply-ruleset's dry run exits 3), or the run
+# refuses before any write.
 # Rejected: deleting the repo when a later step fails — a destructive call inside a script
 # that may run unattended, and it would throw away a push that did land.
 set -euo pipefail
@@ -38,12 +42,19 @@ owner=${repo%%/*} name=${repo##*/}
 if [ "$owner/$name" != "$repo" ] || [ -z "$owner" ] || [ -z "$name" ]; then usage; fi
 [[ $name =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "error: '$name' is not kebab-case" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
+FIRST_COMMIT="repo: start in the fleet shape (repo-kit)"
 
-# Where the repo stands: absent, empty (created, nothing pushed) or pushed.
-state=absent
+# Where the repo stands: absent, empty (created, nothing pushed) or pushed. Each lookup is its
+# own assignment, so a failed call stops the run under set -e instead of reading as "pushed".
+state=absent ours=true
 if visibility=$(gh repo view "$repo" --json visibility --jq .visibility 2>/dev/null); then
   [ "$visibility" = PUBLIC ] || { echo "error: $repo exists and is $visibility; a fleet repo is PUBLIC" >&2; exit 1; }
-  if [ "$(gh api "repos/$repo/branches" --jq length)" = 0 ]; then state=empty; else state=pushed; fi
+  branches=$(gh api "repos/$repo/branches" --jq length)
+  if [ "$branches" = 0 ]; then state=empty; else
+    state=pushed
+    tip=$(gh api "repos/$repo/commits/HEAD" --jq '.commit.message | split("\n")[0]')
+    [ "$tip" = "$FIRST_COMMIT" ] || ours=false
+  fi
 fi
 echo "$repo: $state"
 
@@ -59,7 +70,7 @@ if [ "$state" != pushed ]; then
   (cd "$work" && nix run .#write-files >/dev/null)
   git -C "$work" add -A
   (cd "$work" && nix flake check >/dev/null) || { echo "error: the new repo's flake check failed in $work; nothing was created" >&2; exit 1; }
-  git -C "$work" commit -q -m "repo: start in the fleet shape (repo-kit)"
+  git -C "$work" commit -q -m "$FIRST_COMMIT"
 
   echo "== 2/4 create $repo (public) and push"
   if [ "$state" = absent ]; then
@@ -76,7 +87,17 @@ fi
 
 echo "== 3/4 ruleset, landing and security settings"
 rc=0
-"$here/scripts/apply-ruleset.sh" "$repo" --apply || rc=$?
+if $ours; then
+  "$here/scripts/apply-ruleset.sh" "$repo" --apply || rc=$?
+else
+  # Not started by this script: only an already-bootstrapped repo may go on (dry run, no write).
+  "$here/scripts/apply-ruleset.sh" "$repo" >/dev/null || rc=$?
+  if [ "$rc" = 0 ]; then
+    echo "error: $repo exists, its tip is not \"$FIRST_COMMIT\", and it has no ruleset;" \
+      "refusing to bootstrap a repo this script did not start (run apply-ruleset.sh by hand if meant)" >&2
+    exit 1
+  fi
+fi
 case $rc in
   0) ;;
   3) echo "already bootstrapped: its default branch has a ruleset" ;;
