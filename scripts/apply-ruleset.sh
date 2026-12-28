@@ -8,15 +8,17 @@
 #
 # CREATE ONLY. Once a repo has its ruleset, kattakath/nix-config's terranix github stack
 # (infra/github) is the ONE writer of that ruleset, the landing settings and QUEUE_ENABLED:
-# list the repo in repos.nix and repo-settings.nix (new-repo.sh step 5 prints both entries),
+# list the repo in repos.nix and repo-settings.nix (new-repo.sh step 4 prints both entries),
 # then `nix run .#github-plan` (imports only) and `.#github-apply`. Two writers of one ruleset
 # is a second source of truth. So this script REFUSES (exit 3) any repo whose default branch
 # already has a ruleset, which covers every repo in repos.nix (an entry is added only after
 # this script created its ruleset), and points at the stack instead.
 #
-# The five security settings stay here, at creation only: the stack leaves
-# `security_and_analysis` and `vulnerability_alerts` unset on purpose (nix-config ADR-016
-# § 5: deleting either would turn the feature off), so this is their one writer.
+# The five security settings follow the same handoff (nix-config ADR-016 § 5, operator
+# decision 2026-12-04): this script turns them on ONCE, at creation, so a new public repo is
+# protected before its nix-config entry exists; from import on, the stack is their one owner
+# (infra/github/stack.nix § SECURITY SETTINGS: security_and_analysis, the vulnerability-alert
+# and Dependabot resources, and github-apply's pvrStep). Change them there, never here.
 #
 # Tier is DERIVED, never passed: GitHub offers a merge queue only on a public repo owned by an
 # organization ("available in any public repository owned by an organization", docs). So:
