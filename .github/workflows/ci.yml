@@ -114,6 +114,8 @@ jobs:
       - run: bash tests/apply-ruleset-cases.sh
       # scripts/new-repo.sh against stub gh/nix/git push: check before create, then resume.
       - run: bash tests/new-repo-cases.sh
+      # scripts/repo-entry-rev.sh (bump-repo-entry-rev.yml's decision) against a stub gh.
+      - run: bash tests/repo-entry-rev-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper

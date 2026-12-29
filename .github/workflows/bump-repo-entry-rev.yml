@@ -1,0 +1,143 @@
+name: bump-repo-entry-rev
+
+# Moves scripts/new-repo.sh's REPO_ENTRY_REV, the pin of kattakath/nix-config's
+# `github-repo-entry` app (the one printer of a repo-settings.nix entry), so no human has to.
+# Dependabot cannot: it does not parse a `nix run github:` ref (fleet audit nw-NEW-06).
+#   mint a CI-bot App token -> scripts/repo-entry-rev.sh decides -> create-pull-request opens
+#   the bump PR -> the shared `land` step arms it -> the merge queue lands it
+#
+# WHEN IT MOVES (the rule's one home is scripts/repo-entry-rev.sh's header): only when
+# packages/github-repo-entry.nix or infra/github/repo-settings.nix changed on nix-config main
+# since the pin, and only to nix-config's newest main SHA whose nix-ci passed and that holds
+# the change. A schema left alone opens no PR. Measured before choosing this over a floating
+# flake input bumped by update-flake-lock.yml: 6 of nix-config's last 20 main pushes were red.
+#
+# WHY AN APP TOKEN: a PR opened with GITHUB_TOKEN starts no workflow runs, so `gate` would
+# never run on it. The `land` step is the SAME block as arm-dependabot.yml, auto-merge.yml and
+# update-flake-lock.yml (tests/land-cases.sh fails if they differ), run for this one PR.
+
+on:
+  schedule:
+    - cron: "37 5 * * 2" # weekly, off the hour (GitHub drops :00 runs under load)
+  workflow_dispatch:
+
+concurrency:
+  group: bump-repo-entry-rev
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+          # Least privilege: pushing the bump branch, then opening and arming its PR.
+          permission-contents: write
+          permission-pull-requests: write
+
+      # create-pull-request writes its own auth header from its `token` input before it
+      # pushes, so the checkout keeps no credential (zizmor artipacked).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads public nix-config over the API with the App token (5000/h, not the anonymous 60).
+      - id: decide
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: bash scripts/repo-entry-rev.sh
+
+      - id: pr
+        if: steps.decide.outputs.rev != ''
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          branch: bump/repo-entry-rev
+          delete-branch: true
+          title: "scripts: new-repo.sh follows nix-config's github-repo-entry schema (REPO_ENTRY_REV)"
+          commit-message: |
+            scripts: new-repo.sh's REPO_ENTRY_REV follows nix-config's github-repo-entry schema
+
+            ${{ steps.decide.outputs.reason }}
+          body: |
+            Automated by `bump-repo-entry-rev.yml`: ${{ steps.decide.outputs.reason }}.
+            The new pin is nix-config's newest main SHA with a green nix-ci that holds the change.
+          labels: dependencies
+
+      - id: land
+        name: Arm or merge the bump PR
+        if: steps.pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+        run: |
+          set -euo pipefail
+          # ONE copy of this block lives in arm-dependabot.yml, auto-merge.yml,
+          # update-flake-lock.yml and bump-repo-entry-rev.yml (step id `land`);
+          # tests/land-cases.sh runs it against a stub gh and fails if they differ.
+          # PR_NUMBER set: that PR only. Empty: sweep every open Dependabot PR.
+          #   in the merge queue / auto-merge armed -> nothing to do
+          #   CLEAN, base has NO merge queue        -> merge now, pinned to the head commit,
+          #                                            only if its `gate` check succeeded
+          #                                            (GitHub refuses to ARM a clean PR:
+          #                                            "Pull request is in clean status")
+          #   anything else (BLOCKED, BEHIND, a queue base, UNSTABLE, HAS_HOOKS) -> arm
+          # Exit 1 after the sweep if any PR could not be armed or merged.
+          # shellcheck disable=SC2016 # GraphQL and jq variables, not shell ones
+          q='query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
+               pullRequests(states: OPEN, first: 100) { nodes {
+                 number isDraft author { login } headRefOid mergeStateStatus
+                 isInMergeQueue isMergeQueueEnabled autoMergeRequest { enabledAt }
+                 commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
+                   nodes { __typename ... on CheckRun { name conclusion } } } } } } } } } } }'
+          # shellcheck disable=SC2016
+          decide='.data.repository.pullRequests.nodes[]
+            | select(if $pr != "" then .number == ($pr | tonumber)
+                     else (.author.login == "dependabot" or .author.login == "app/dependabot") end)
+            | select(.isDraft | not)
+            | (.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // []) as $checks
+            | ([$checks[] | select(.name == "gate" and .conclusion == "SUCCESS")] | length > 0) as $gate
+            | if .isInMergeQueue then "\(.number) queued -"
+              elif .autoMergeRequest != null then "\(.number) armed -"
+              elif .mergeStateStatus == "UNKNOWN" then "\(.number) unknown -"
+              elif (.isMergeQueueEnabled | not) and .mergeStateStatus == "CLEAN" then
+                (if $gate then "\(.number) merge \(.headRefOid)" else "\(.number) wait -" end)
+              else "\(.number) arm -" end'
+          for try in 1 2 3; do # GitHub computes mergeStateStatus lazily: UNKNOWN on first read
+            plan=$(gh api graphql -f query="$q" -F o="${GH_REPO%%/*}" -F n="${GH_REPO#*/}" |
+              jq -r --arg pr "${PR_NUMBER:-}" "$decide")
+            grep -q ' unknown ' <<<"$plan" || break
+            [ "$try" = 3 ] || sleep "${LAND_RETRY_SECONDS:-10}"
+          done
+          [ -n "$plan" ] || { echo "no open PR to land"; exit 0; }
+          failed=0
+          while read -r n action oid; do
+            case "$action" in
+              queued) echo "#$n is in the merge queue" ;;
+              armed) echo "#$n is already armed" ;;
+              wait) echo "::warning::#$n is clean but its gate check has not succeeded; leaving it" ;;
+              merge)
+                echo "merging #$n (clean, no merge queue, gate passed)"
+                gh pr merge --squash --match-head-commit "$oid" "$n" || { echo "::warning::could not merge #$n"; failed=1; } ;;
+              *) # arm, or still unknown after the retries
+                echo "arming #$n"
+                gh pr merge --squash --auto "$n" || { echo "::warning::could not arm #$n"; failed=1; } ;;
+            esac
+          done <<<"$plan"
+          exit "$failed"
+
+      - name: Summary
+        if: always() && steps.decide.outcome == 'success'
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+          PR_URL: ${{ steps.pr.outputs.pull-request-url }}
+        run: |
+          echo "repo-entry-rev: ${REASON}${PR_URL:+ -> $PR_URL}" >>"$GITHUB_STEP_SUMMARY"

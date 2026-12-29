@@ -112,7 +112,7 @@ echo "-- infra/github/repos.nix, under $owner:"
 echo "    \"$name\".main = $ruleset_id;"
 echo "-- infra/github/repo-settings.nix, under $owner:"
 # The entry's keys belong to nix-config (repo-settings.nix), so nix-config prints it: its
-# github-repo-entry app derives the keys from the file itself. Pinned by full SHA; bump it
-# when the schema changes.
+# github-repo-entry app derives the keys from the file itself. Pinned by full SHA
+# (REPO_ENTRY_REV); bump-repo-entry-rev.yml moves it when the schema changes, never by hand.
 nix run "github:kattakath/nix-config/$REPO_ENTRY_REV#github-repo-entry" -- "$repo"
 echo "done: $repo is in shape on GitHub; land the nix-config entries above to manage its settings."

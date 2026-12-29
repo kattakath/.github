@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The `land` step of arm-dependabot.yml, auto-merge.yml and update-flake-lock.yml against a
-# stub gh, plus mutation checks. The block is extracted from the workflow YAML with yq, so
-# the cases test the code that runs, and the three must carry the SAME block (one copy,
-# three homes).
+# The `land` step of arm-dependabot.yml, auto-merge.yml, update-flake-lock.yml and
+# bump-repo-entry-rev.yml against a stub gh, plus mutation checks. The block is extracted
+# from the workflow YAML with yq, so the cases test the code that runs, and the four must
+# carry the SAME block (one copy, four homes).
 #
 # The stub serves FAKE_GQL for `api graphql` (a second read serves FAKE_GQL_LATER, to model
 # GitHub's lazy UNKNOWN merge state) and logs `pr merge` calls; FAKE_MERGE_FAIL makes that
@@ -33,9 +33,17 @@ else
   block="$t/land.sh"
   extract "$wf/arm-dependabot.yml" >"$block"
   check "no land block in arm-dependabot.yml" test -s "$block"
-  for other in auto-merge update-flake-lock; do
+  homes="arm-dependabot auto-merge update-flake-lock bump-repo-entry-rev"
+  for other in $homes; do
     extract "$wf/$other.yml" >"$t/land-$other.sh"
     check "$other.yml carries a different land block from arm-dependabot.yml" cmp -s "$block" "$t/land-$other.sh"
+  done
+  # Every workflow with a `land` step is a listed home, so a new copy cannot dodge the parity.
+  for f in "$wf"/*.yml; do
+    n=$(basename "$f" .yml)
+    if [ -n "$(extract "$f")" ]; then
+      case " $homes " in *" $n "*) ;; *) bad "$n.yml has a land step that is not in this test's homes list" ;; esac
+    fi
   done
 fi
 
