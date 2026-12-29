@@ -40,6 +40,10 @@
         claude.enable = true;
         # .gitignore: the fleet baseline, generated and drift-checked instead of a hand copy.
         gitignore.enable = true;
+        # The repo-shape check (fleet audit d5-27): CLAUDE.md, the attribution block, LICENSE,
+        # the shared CI jobs and pin age. No shape.callers: this repo's callers use local paths
+        # (`./.github/workflows/...`), not the template's pinned callers.
+        shape.enable = true;
       };
 
       perSystem =
