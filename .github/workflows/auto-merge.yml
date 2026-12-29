@@ -76,7 +76,7 @@ jobs:
         run: '[ "$HAS_KEY" = true ] || { echo "::error::secret app-private-key is empty, so no App token is minted"; exit 1; }'
 
       - id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ inputs.client-id }}
           private-key: ${{ secrets.app-private-key }}
@@ -95,7 +95,7 @@ jobs:
       # does not drop auto-merge. Red only if that disarm fails. Pinned by SHA, because a
       # reusable workflow resolves `./` against its CALLER. The SHA is v1.4.0's tag commit.
       - id: pin-guard
-        uses: kattakath/.github/actions/pin-guard@72ee7b2a4568ec6f409ccdd836cb66edbf96dead # v1.4.0
+        uses: kattakath/.github/actions/pin-guard@7a1872e4b244b0b47fbe032c89cdef7536e5d203 # v1.4.2
         with:
           pr-number: ${{ github.event.pull_request.number }}
           disarm: "true"
