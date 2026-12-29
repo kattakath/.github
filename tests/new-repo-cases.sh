@@ -42,6 +42,7 @@ echo "nix $*" >> "$LOG"
 case "$*" in
   "flake check"*) [ "${FAKE_FLAKE_FAIL:-0}" = 1 ] && exit 1 ;;
   *"#init"*) echo "# x" > README.md ;;
+  *"#github-repo-entry"*) [ "${FAKE_ENTRY_FAIL:-0}" = 1 ] && exit 1; echo '    "new-repo" = { };' ;;
 esac
 exit 0
 EOF
@@ -55,7 +56,7 @@ exec "$real_git" "\$@"
 EOF
 chmod +x "$t/bin/"* "$t/tree/scripts/"*.sh
 export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid
-export FAKE_VIS FAKE_BRANCHES FAKE_FLAKE_FAIL FAKE_APPLY_RC FAKE_TIP
+export FAKE_VIS FAKE_BRANCHES FAKE_FLAKE_FAIL FAKE_APPLY_RC FAKE_TIP FAKE_ENTRY_FAIL
 
 # run <name> <want-exit>; env: FAKE_VIS FAKE_BRANCHES FAKE_FLAKE_FAIL FAKE_APPLY_RC FAKE_TIP
 run() {
@@ -102,11 +103,20 @@ check "the resume did not push" has ' push '
 FAKE_VIS=PUBLIC FAKE_BRANCHES=1 FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=0 run "pushed repo: resume" 0
 check "a pushed repo was re-created" lacks 'gh repo create'
 check "a pushed repo was pushed over" lacks ' push '
-check "a pushed repo was rebuilt" lacks 'nix '
+check "a pushed repo was rebuilt" lacks 'nix flake check'
+check "a pushed repo ran repo-kit init" lacks '#init'
 
 # Already bootstrapped: apply-ruleset's exit 3 means done.
 FAKE_VIS=PUBLIC FAKE_BRANCHES=1 FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=3 run "bootstrapped repo: resume" 0
 check "step 4 did not print the entries" grep -q 'repos.nix' "$t/out"
+# Step 4's settings entry comes from nix-config's own printer, pinned by a FULL sha (one
+# source: nix-config owns repo-settings.nix's keys), and its output reaches the operator.
+check "step 4 did not call nix-config's github-repo-entry at a full sha" \
+  grep -qE 'nix run github:kattakath/nix-config/[0-9a-f]{40}#github-repo-entry -- someone/new-repo' "$t/log"
+check "step 4 dropped the printer's output" grep -qF '"new-repo" = { };' "$t/out"
+check "step 4 still lists the keys itself" sh -c "! grep -q 'allow_auto_merge' '$sut'"
+# A failed printer fails the run, so an empty entry never reads as done.
+FAKE_VIS=PUBLIC FAKE_BRANCHES=1 FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=3 FAKE_ENTRY_FAIL=1 run "repo-entry printer fails" 1
 # Any other apply-ruleset failure stops the run.
 FAKE_VIS=PUBLIC FAKE_BRANCHES=1 FAKE_FLAKE_FAIL=0 FAKE_APPLY_RC=1 run "apply-ruleset fails" 1
 

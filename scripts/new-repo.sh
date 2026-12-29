@@ -12,8 +12,9 @@
 #      scope).
 #   3. scripts/apply-ruleset.sh --apply (bootstrap only) — ruleset (gate), landing settings,
 #      five security settings incl. private vulnerability reporting.
-#   4. Prints the nix-config step: the repo's repo-settings.nix entry (read from the live
-#      API) and its repos.nix ruleset id. terranix owns the repo settings and, for a user
+#   4. Prints the nix-config step: the repo's repos.nix ruleset id and its repo-settings.nix
+#      entry, read from the live API by nix-config's own `github-repo-entry` app (the schema's
+#      owner; pinned at REPO_ENTRY_REV). terranix owns the repo settings and, for a user
 #      repo, the CI_BOT_CLIENT_ID variable; an import-only apply adopts them. For a user
 #      repo the same github-apply also sets the CI bot App key secret CI_BOT_APP_PRIVATE_KEY
 #      from the Keychain (nix-config's ciBotKeyStep, which also re-sets it on a rotation).
@@ -43,6 +44,7 @@ if [ "$owner/$name" != "$repo" ] || [ -z "$owner" ] || [ -z "$name" ]; then usag
 [[ $name =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "error: '$name' is not kebab-case" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 FIRST_COMMIT="repo: start in the fleet shape (repo-kit)"
+REPO_ENTRY_REV=4f3c8562176b7d3384164097d5738ffe0815c135 # nix-config: github-repo-entry
 
 # Where the repo stands: absent, empty (created, nothing pushed) or pushed. Each lookup is its
 # own assignment, so a failed call stops the run under set -e instead of reading as "pushed".
@@ -109,17 +111,8 @@ ruleset_id=$(gh api "repos/$repo/rulesets" --jq '.[] | select(.target == "branch
 echo "-- infra/github/repos.nix, under $owner:"
 echo "    \"$name\".main = $ruleset_id;"
 echo "-- infra/github/repo-settings.nix, under $owner:"
-# shellcheck disable=SC2016  # $k is a jq variable, not a shell one
-gh api "repos/$repo" --jq '
-  def nix: if type == "string" then @json elif type == "array" then "[ " + (map(@json) | join(" ")) + " ]" else tostring end;
-  "    \(.name | @json) = {",
-  (["allow_auto_merge","allow_forking","allow_merge_commit","allow_rebase_merge","allow_squash_merge",
-    "allow_update_branch","default_branch","delete_branch_on_merge","description","has_discussions",
-    "has_issues","has_projects","has_wiki","homepage","is_template","merge_commit_message",
-    "merge_commit_title","squash_merge_commit_message","squash_merge_commit_title","topics",
-    "visibility","web_commit_signoff_required"][] as $k
-   # NOT `.[$k] // x`: jq'"'"'s // also replaces false, which would print every false setting as null.
-   | (.[$k]) as $v
-   | "      \(if $k == "homepage" then "homepage_url" else $k end) = \(if $v == null and $k == "homepage" then "" else $v end | nix);"),
-  "    };"'
+# The entry's keys belong to nix-config (repo-settings.nix), so nix-config prints it: its
+# github-repo-entry app derives the keys from the file itself. Pinned by full SHA; bump it
+# when the schema changes.
+nix run "github:kattakath/nix-config/$REPO_ENTRY_REV#github-repo-entry" -- "$repo"
 echo "done: $repo is in shape on GitHub; land the nix-config entries above to manage its settings."
