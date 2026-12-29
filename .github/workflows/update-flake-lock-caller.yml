@@ -31,6 +31,10 @@ jobs:
     with:
       client-id: ${{ vars.CI_BOT_CLIENT_ID }}
       heartbeat-slug: dotgithub-update-flake-lock
+      # A repo-kit bump changes generated files (dependabot.yml, .gitignore, ...), and the
+      # drift check fails until they are regenerated, so regenerate them on the bump branch.
+      pre-land-run: nix run .#write-files
+      pre-land-commit-msg: "repo-kit: regenerate the files the bumped repo-kit writes"
     secrets:
       app-private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
       hc-ping-key: ${{ secrets.HC_PING_KEY }}

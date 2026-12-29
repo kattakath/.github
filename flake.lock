@@ -62,11 +62,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798511964,
-        "narHash": "sha256-LHoDZPZY+ogVvew6AsbVT/CbIs+RT/0oWZgV0yTtMts=",
+        "lastModified": 1798516052,
+        "narHash": "sha256-KShdv4vN8TDwtXE6Rib88PeFTddHTlPjaPFixFK4V+I=",
         "owner": "ismailkattakath",
         "repo": "repo-kit",
-        "rev": "3bfd2f9af4f99c7e000b6c442077f2431b7c8b7e",
+        "rev": "fd47d3925f5d3d8bfd0d8291c369d5cb7c9addc7",
         "type": "github"
       },
       "original": {
