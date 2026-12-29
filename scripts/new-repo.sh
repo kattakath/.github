@@ -44,7 +44,7 @@ if [ "$owner/$name" != "$repo" ] || [ -z "$owner" ] || [ -z "$name" ]; then usag
 [[ $name =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "error: '$name' is not kebab-case" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 FIRST_COMMIT="repo: start in the fleet shape (repo-kit)"
-REPO_ENTRY_REV=4f3c8562176b7d3384164097d5738ffe0815c135 # nix-config: github-repo-entry
+REPO_ENTRY_REV=a6ed181b1fd3e4348fb6d518f721b1d0d926067d # nix-config: github-repo-entry
 
 # Where the repo stands: absent, empty (created, nothing pushed) or pushed. Each lookup is its
 # own assignment, so a failed call stops the run under set -e instead of reading as "pushed".
