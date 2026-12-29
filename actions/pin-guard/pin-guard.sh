@@ -15,7 +15,8 @@
 # Comment lines (`# uses: ...`) never count. FAIL CLOSED: a diff or lock that cannot be read
 # refuses too. Prints one line per reason, writes allowed=true|false and reason= to
 # $GITHUB_OUTPUT when set, and exits 0 either way (refusing to arm is not a red build);
-# non-zero only on bad input.
+# non-zero only on bad input. DISARM=true: a refusal also turns auto-merge off and takes the
+# PR out of the merge queue, and the job goes red if that fails.
 set -euo pipefail
 : "${GH_REPO:?GH_REPO is required (owner/name)}" "${PR_NUMBER:?PR_NUMBER is required}"
 [[ $PR_NUMBER =~ ^[0-9]+$ ]] || { echo "::error::PR_NUMBER '$PR_NUMBER' is not a number" >&2; exit 64; }
@@ -38,7 +39,39 @@ decide() {
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     { echo "allowed=$allowed"; echo "reason=$reason"; } >>"$GITHUB_OUTPUT"
   fi
+  if [ "$allowed" = false ] && [ "${DISARM:-false}" = true ]; then disarm; fi
   exit 0
+}
+
+# disarm: a refused PR armed EARLIER (by a push before the pin was added) stays armed, because
+# GitHub drops auto-merge only on a push by someone WITHOUT write access (GitHub docs,
+# "Automatically merging a pull request"). So a refusal turns auto-merge off and takes the PR
+# out of the merge queue. If that fails, the job goes red: a refused PR still armed is an alarm.
+disarm() {
+  local q state id armed queued
+  # shellcheck disable=SC2016 # GraphQL variables
+  q='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){id autoMergeRequest{enabledAt} mergeQueueEntry{id}}}}'
+  if ! state=$(gh api graphql -f query="$q" -F o="${GH_REPO%%/*}" -F r="${GH_REPO#*/}" -F n="$PR_NUMBER" \
+    --jq '.data.repository.pullRequest | [.id, (.autoMergeRequest != null), (.mergeQueueEntry != null)] | map(tostring) | join(" ")'); then
+    echo "::error::pin-guard: could not read #$PR_NUMBER's auto-merge state, so it may still be armed"
+    exit 1
+  fi
+  read -r id armed queued <<<"$state"
+  if [ -z "$id" ] || [ "$id" = null ]; then
+    echo "::error::pin-guard: #$PR_NUMBER was not found, so its auto-merge state is unknown"
+    exit 1
+  fi
+  if [ "$armed" = true ]; then
+    gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --disable-auto ||
+      { echo "::error::pin-guard: #$PR_NUMBER is still armed: disabling auto-merge failed"; exit 1; }
+    echo "pin-guard: disarmed #$PR_NUMBER (auto-merge was on)"
+  fi
+  if [ "$queued" = true ]; then
+    # shellcheck disable=SC2016 # GraphQL variables
+    gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' -f id="$id" >/dev/null ||
+      { echo "::error::pin-guard: #$PR_NUMBER is still in the merge queue: dequeue failed"; exit 1; }
+    echo "pin-guard: took #$PR_NUMBER out of the merge queue"
+  fi
 }
 
 # 1. `uses:` refs on changed (+/-) lines, comments excluded.
@@ -56,8 +89,11 @@ while IFS= read -r ref; do
   is_fleet "$owner" || reasons+=("uses: $ref (owner $owner)")
 done < <(sed -nE "s/^[+-][[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?([^\"'[:space:]#]+).*/\2/p" <<<"$diff" | sort -u)
 
-# 2. flake.lock nodes, head vs merge base.
-locks=$(sed -nE 's#^\+\+\+ b/(.*flake\.lock)$#\1#p; s#^--- a/(.*flake\.lock)$#\1#p' <<<"$diff" | sort -u)
+# 2. flake.lock nodes, head vs merge base. Each lock the diff touches comes from its
+# `diff --git` header, so a lock with no text diff (marked binary or -diff in .gitattributes:
+# "Binary files differ") is still seen, and is refused below.
+locks=$(sed -nE -e '/^diff --git a\/.* b\/.*$/!d' -e 'h;s#^diff --git a/(.*) b/.*$#\1#p;g;s#^diff --git a/.* b/(.*)$#\1#p' <<<"$diff" |
+  grep -E '(^|/)flake\.lock$' | sort -u || true)
 if [ -n "$locks" ]; then
   if ! shas=$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json baseRefOid,headRefOid --jq '.baseRefOid + " " + .headRefOid') ||
     ! base=$(gh api "repos/$GH_REPO/compare/${shas%% *}...${shas##* }" --jq .merge_base_commit.sha); then
@@ -74,11 +110,12 @@ if [ -n "$locks" ]; then
     gh api "repos/$GH_REPO/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw"
   }
   # shellcheck disable=SC2016 # jq program
-  # An owner, else a github.com/<owner>/ URL's owner, else the URL's host (never a fleet
-  # owner, so it refuses), else "?".
-  owners='def owner: (.locked.owner
-      // ((.locked.url // "") | capture("github\\.com[/:](?<o>[^/]+)/").o?)
-      // ((.locked.url // "") | capture("^[a-z+]+://(?<h>[^/]+)").h?)
+  # The owner of a `github` node; else the owner in a URL whose HOST is github.com; else that
+  # URL's host (never a fleet owner, so it refuses); else "?". A gitlab or sourcehut `owner`
+  # is another forge's namespace, so it is never trusted as a fleet owner.
+  owners='def owner: (if .locked.type == "github" then .locked.owner else null end
+      // ((.locked.url // "") | capture("^[a-z+]+://([^/@]+@)?github\\.com[/:](?<o>[^/]+)/").o?)
+      // ((.locked.url // "") | capture("^[a-z+]+://([^/@]+@)?(?<h>[^/:]+)").h?)
       // "?");
     ($old[0].nodes // {}) as $o
     | (.nodes // {}) | to_entries[]
@@ -86,6 +123,10 @@ if [ -n "$locks" ]; then
     | select(($o[.key].locked // null) != .value.locked)
     | "\(.key) \(.value | owner)"'
   for f in $locks; do
+    if ! grep -qxF -e "+++ b/$f" -e "--- a/$f" <<<"$diff"; then
+      reasons+=("$f has no text diff (fail closed)")
+      continue
+    fi
     if ! new=$(lock_at "$f" "$head" new) || ! old=$(lock_at "$f" "$base" old) ||
       ! changed=$(jq -r --argjson old "[$old]" "$owners" <<<"$new"); then
       reasons+=("$f could not be compared (fail closed)")

@@ -21,6 +21,12 @@ echo "$*" >> "$LOG"
 case "$1 $2" in
   "pr diff") [ "${FAKE_DIFF_FAIL:-0}" = 1 ] && { echo "HTTP 406: diff too large" >&2; exit 1; }; cat "$FAKE_DIFF" ;;
   "pr view") echo "B H" ;;
+  "pr merge") exit "${FAKE_DISABLE_FAIL:-0}" ;;
+  "api graphql")
+    case "$*" in
+      *dequeuePullRequest*) exit "${FAKE_DEQ_FAIL:-0}" ;;
+      *) [ "${FAKE_STATE_FAIL:-0}" = 1 ] && exit 1; echo "${FAKE_STATE:-PR_x false false}" ;;
+    esac ;;
   "api repos/"*/compare/*) echo M ;;
   "api repos/"*/contents/*)
     [ "${FAKE_LOCK_FAIL:-0}" = 1 ] && { echo "HTTP 502" >&2; exit 1; }
@@ -72,7 +78,7 @@ check() {
     echo "FAIL $name"
   fi
 }
-export FAKE_DIFF FAKE_DIFF_FAIL FAKE_LOCK_FAIL FIX
+export FAKE_DIFF FAKE_DIFF_FAIL FAKE_LOCK_FAIL FIX DISARM FAKE_STATE FAKE_STATE_FAIL FAKE_DISABLE_FAIL FAKE_DEQ_FAIL
 W=.github/workflows/x.yml
 
 # Third-party `uses:` pin bump (free-rag #7): refuse, and the log names the action.
@@ -119,6 +125,48 @@ FAKE_DIFF=$t/d1 FAKE_DIFF_FAIL=1 run "diff unreadable" false
 lock "repo-kit=ismailkattakath:r2" "nixpkgs=NixOS:n1" >"$FIX/lock-H"
 FAKE_DIFF=$t/d5 FAKE_LOCK_FAIL=1 run "lock unreadable" false
 
+# A lock with no text diff (binary or -diff in .gitattributes) is seen from the header: refuse.
+printf 'diff --git a/flake.lock b/flake.lock\nindex 1..2 100644\nBinary files a/flake.lock and b/flake.lock differ\n' >"$t/d7"
+FAKE_DIFF=$t/d7 run "binary lock" false
+
+# Owners: a gitlab node's owner is another forge's namespace; a look-alike host is not
+# github.com; a git URL on github.com under a fleet owner is fleet.
+node() { # node <name> <locked json>: a lock with one node
+  jq -n --arg n "$1" --argjson l "$2" '{nodes: {root: {inputs: {($n): $n}}, ($n): {locked: $l}}, root: "root", version: 7}'
+}
+node x '{"type":"gitlab","owner":"kattakath","repo":"x","rev":"1"}' >"$FIX/lock-M"
+node x '{"type":"gitlab","owner":"kattakath","repo":"x","rev":"2"}' >"$FIX/lock-H"
+FAKE_DIFF=$t/d5 run "gitlab owner kattakath" false
+node x '{"type":"tarball","url":"https://notgithub.com/kattakath/x/archive/1.tar.gz"}' >"$FIX/lock-M"
+node x '{"type":"tarball","url":"https://notgithub.com/kattakath/x/archive/2.tar.gz"}' >"$FIX/lock-H"
+FAKE_DIFF=$t/d5 run "look-alike host" false
+node x '{"type":"git","url":"git+https://github.com/kattakath/x","rev":"1"}' >"$FIX/lock-M"
+node x '{"type":"git","url":"git+https://github.com/kattakath/x","rev":"2"}' >"$FIX/lock-H"
+FAKE_DIFF=$t/d5 run "git URL on github.com, fleet owner" true
+
+# DISARM: a refused PR armed earlier is disarmed, and taken out of the merge queue.
+FAKE_DIFF=$t/d1 DISARM=true FAKE_STATE="PR_x true false" run "refused, armed" false
+check "an armed refused PR was not disarmed" grep -qxF 'pr merge 7 --repo o/r --disable-auto' "$t/log"
+FAKE_DIFF=$t/d1 DISARM=true FAKE_STATE="PR_x false true" run "refused, queued" false
+check "a queued refused PR was not dequeued" grep -q 'dequeuePullRequest' "$t/log"
+check "a PR that was not armed was disarmed" sh -c "! grep -q 'pr merge' '$t/log'"
+FAKE_DIFF=$t/d2 DISARM=true FAKE_STATE="PR_x true true" run "allowed, armed" true
+check "an allowed PR was disarmed" sh -c "! grep -qE 'pr merge|graphql' '$t/log'"
+FAKE_DIFF=$t/d1 FAKE_STATE="PR_x true false" run "refused, DISARM unset" false
+check "DISARM unset still disarmed" sh -c "! grep -q 'pr merge' '$t/log'"
+# A refused PR left armed is red.
+red() { # red <name>: the run must exit non-zero
+  : >"$t/log"
+  if LOG="$t/log" PATH="$t/bin:$PATH" GH_REPO=o/r PR_NUMBER=7 FIX="$FIX" bash "$sut" >"$t/out" 2>&1; then
+    fail=$((fail + 1))
+    echo "FAIL $1: exit 0, want red"
+  else pass=$((pass + 1)); fi
+}
+FAKE_DIFF=$t/d1 DISARM=true FAKE_STATE="PR_x true false" FAKE_DISABLE_FAIL=1 red "disarm failed"
+FAKE_DIFF=$t/d1 DISARM=true FAKE_STATE="PR_x false true" FAKE_DEQ_FAIL=1 red "dequeue failed"
+FAKE_DIFF=$t/d1 DISARM=true FAKE_STATE_FAIL=1 red "arm state unreadable"
+FAKE_DIFF=$t/d1 DISARM=true FAKE_STATE="null false false" red "PR not found"
+
 # Bad input is an error, not a decision.
 : >"$t/log"
 LOG="$t/log" PATH="$t/bin:$PATH" GH_REPO=o/r PR_NUMBER='7; rm' bash "$sut" >/dev/null 2>&1
@@ -157,6 +205,12 @@ if [ -z "${PIN_GUARD_MUTANT:-}" ]; then
   mutant "every owner is fleet" 's/^is_fleet() {.*/is_fleet() { return 0; }/' 'FAIL third-party uses: bump'
   mutant "a diff error fails open" 's/  reasons+=("its diff could not be read (fail closed)")/  :/' 'FAIL diff unreadable'
   mutant "a lock error fails open" 's/      reasons+=("$f could not be compared (fail closed)")/      :/' 'FAIL lock unreadable'
+  mutant "no disarm" 's/; then disarm; fi$/; then :; fi/' 'FAIL an armed refused PR was not disarmed'
+  mutant "a failed disarm is green" 's/--disable-auto ||$/--disable-auto || true ||/' 'FAIL disarm failed'
+  mutant "a null PR reads as unarmed" 's/  if \[ -z "$id" \] || \[ "$id" = null \]; then/  if false; then/' 'FAIL PR not found'
+  mutant "a binary lock is unseen" 's/      reasons+=("$f has no text diff (fail closed)")/      :/' 'FAIL binary lock'
+  mutant "any forge owner is trusted" 's/if .locked.type == "github" then .locked.owner else null end/.locked.owner/' 'FAIL gitlab owner kattakath'
+  mutant "unanchored github.com" 's/capture("^\[a-z+\]+:\/\/(\[^\/@\]+@)?github/capture("github/' 'FAIL look-alike host'
   mutant "comments count" 's/(-\[\[:space:\]\]+)?uses:/(#[[:space:]]*)?(-[[:space:]]+)?uses:/' 'FAIL comment and local path'
 fi
 

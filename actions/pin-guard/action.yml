@@ -3,7 +3,8 @@ description: >-
   Decides whether a PR may be auto-armed. It refuses (allowed=false, with the reason in the
   log) when the PR changes a `uses:` ref or a flake.lock input whose owner is not a fleet
   owner: a third-party pin bump is merged by a human, never auto-armed. It fails closed:
-  a diff or lock it cannot read refuses too. It never fails the job for a refusal.
+  a diff or lock it cannot read refuses too. A refusal also disarms a PR armed earlier
+  (disarm: true). It fails the job only when disarming fails, never for a refusal.
 
 inputs:
   pr-number:
@@ -13,8 +14,17 @@ inputs:
     description: Space-separated GitHub owners whose pins may be auto-armed.
     required: false
     default: kattakath ismailkattakath
+  disarm:
+    description: >-
+      `true`: a refusal also turns the PR's auto-merge off and takes it out of the merge
+      queue (a PR armed before the pin was pushed stays armed otherwise). The token then
+      needs pull_requests write. The step fails if disarming fails.
+    required: false
+    default: "true"
   token:
-    description: A token that can read the PR, its diff and its files.
+    description: >-
+      A token that can read the PR, its diff and its files (contents read, pull_requests
+      read), plus pull_requests write when `disarm` is true.
     required: false
     default: ${{ github.token }}
 
@@ -35,6 +45,7 @@ runs:
       env:
         PR_NUMBER: ${{ inputs.pr-number }}
         FLEET_OWNERS: ${{ inputs.fleet-owners }}
+        DISARM: ${{ inputs.disarm }}
         GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
       run: bash "$GITHUB_ACTION_PATH/pin-guard.sh"
