@@ -80,7 +80,7 @@ check() { # check <name> <command...>: one extra assertion on the last run
 }
 has() { grep -q -- "$1" "$t/log"; }
 lacks() { ! grep -q -- "$1" "$t/log"; }
-line() { grep -n -- "$1" "$t/log" | head -1 | cut -d: -f1; }
+line() { grep -m1 -n -- "$1" "$t/log" | cut -d: -f1; }
 
 # A red flake check on a new repo creates nothing: the check runs before the create.
 FAKE_VIS='' FAKE_BRANCHES=0 FAKE_FLAKE_FAIL=1 FAKE_APPLY_RC=0 run "absent, red flake check" 1
@@ -140,7 +140,7 @@ mutant() { # mutant <what> <sed expression> <FAIL line it must produce>
   if cmp -s "$sut" "$t/mutant.sh"; then
     fail=$((fail + 1))
     echo "FAIL mutation ($1): the text was not found, so the mutant is unchanged"
-  elif NEW_REPO_MUTANT=1 bash "$0" "$t/mutant.sh" | grep -qF -- "$3"; then
+  elif NEW_REPO_MUTANT=1 bash "$0" "$t/mutant.sh" | grep -cF -- "$3" >/dev/null; then
     pass=$((pass + 1))
   else
     fail=$((fail + 1))

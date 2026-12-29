@@ -71,7 +71,7 @@ jobs:
           set_label() {  # $1 label, $2 want (true|false)
             if [ "$2" = true ]; then
               gh api -X POST "repos/$GH_REPO/issues/$PR/labels" -f "labels[]=$1" >/dev/null
-            elif gh api "repos/$GH_REPO/issues/$PR/labels" --jq '.[].name' | grep -qx "$1"; then
+            elif gh api "repos/$GH_REPO/issues/$PR/labels" --jq '.[].name' | grep -cx "$1" >/dev/null; then
               gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/$1" >/dev/null
             fi
           }

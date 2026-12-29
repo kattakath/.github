@@ -4,6 +4,14 @@
 # from the workflow YAML with yq, so the cases test the code that runs, and the four must
 # carry the SAME block (one copy, four homes).
 #
+# WHY NOT ONE actions/land COMPOSITE (fleet audit nw-NEW-18, rejected). A reusable workflow
+# resolves `uses: ./actions/land` against the CALLER's checkout, where no such action
+# exists, so the four homes would call it as kattakath/.github/actions/land@<sha>. That pin
+# points at this repo's own past, so every change to the block needs a second commit to move
+# the pin, which a SHA-pinned self-reference cannot do inside one release. Parity checked
+# here keeps one source without that lag. Precedent: actions/pin-guard pays exactly that
+# cost, because nix-config must call it too.
+#
 # The stub serves FAKE_GQL for `api graphql` (a second read serves FAKE_GQL_LATER, to model
 # GitHub's lazy UNKNOWN merge state) and logs `pr merge` calls; FAKE_MERGE_FAIL makes that
 # PR's merge fail. Node shape copied from a live read of ismailkattakath/repo-kit #1 (a CLEAN

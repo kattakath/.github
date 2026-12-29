@@ -107,7 +107,7 @@ case $rc in
 esac
 
 echo "== 4/4 nix-config: add these, then github-plan and github-apply"
-ruleset_id=$(gh api "repos/$repo/rulesets" --jq '.[] | select(.target == "branch") | .id' | head -1)
+ruleset_id=$(gh api "repos/$repo/rulesets" --jq '[.[] | select(.target == "branch") | .id][0]')
 echo "-- infra/github/repos.nix, under $owner:"
 echo "    \"$name\".main = $ruleset_id;"
 echo "-- infra/github/repo-settings.nix, under $owner:"

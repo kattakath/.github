@@ -12,8 +12,10 @@ offers one, and auto-merge everywhere else. Why it has this shape:
 
 ## Install
 
-Adopt it in a repo with a CI workflow shaped like this one (this repo's own
-[`ci.yml`](.github/workflows/ci.yml) is the working example):
+Adopt it in a repo with a CI workflow shaped like this one. A real quick/heavy caller,
+pinned by SHA: kattakath/skills'
+[`validate.yml`](https://github.com/kattakath/skills/blob/main/.github/workflows/validate.yml).
+This repo's own `ci.yml` calls its reusables by local path, so it is not the shape a caller copies:
 
 ```yaml
 on:
@@ -82,6 +84,7 @@ A new repo can start in shape instead: `scripts/new-repo.sh` (below). Measured f
 | Path | What it is |
 |---|---|
 | `actions/gate` | Composite action. Fails unless every job the caller's `gate` job needs ended **exactly** as expected: `success` where it should run, `skipped` where it shouldn't. |
+| `actions/pin-guard` | Composite action. Decides whether a PR may be auto-armed: `allowed=false` when its diff changes a `uses:` ref or a flake.lock input whose owner is not `kattakath` or `ismailkattakath`, because a human merges a third-party pin bump. It fails closed (an unreadable diff or lock refuses). A refusal is a notice, never a red job. `auto-merge.yml` gates `land` on it; nix-config's own auto-merge calls it by SHA. |
 | `actions/issue-keeper` | Composite action. Keeps ONE open issue, matched by exact title, in step with a check: `state: problem` opens it, or comments once when `body` changes; `state: ok` closes it. `assignee-id` is assigned only if it resolves to a User account. Bad input fails before any API call. The caller job needs `issues: write`. |
 | `.github/workflows/auto-merge.yml` | Reusable. Arms squash auto-merge on same-repo, non-draft PRs authored by the operator (`vars.OPERATOR_ID`, numeric id; unset fails closed), using a GitHub App token. |
 | `.github/workflows/arm-dependabot.yml` | Reusable. Arms Dependabot PRs from a schedule. A Dependabot-triggered run can't read the App key. |
