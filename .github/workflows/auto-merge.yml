@@ -1,6 +1,7 @@
 name: auto-merge
 
-# Reusable: arms squash auto-merge on a same-repo, non-draft PR AUTHORED BY THE OPERATOR.
+# Reusable: arms squash auto-merge on a same-repo, non-draft PR AUTHORED BY THE OPERATOR,
+# unless it bumps a third-party pin (actions/pin-guard: a human merges those).
 # With a merge queue on, "auto-merge" means "add to the queue once `gate` is green";
 # without one, it merges. Anyone else's PR (a fork, a bot such as the agent-sandbox App,
 # a collaborator) is never armed: a maintainer reviews it, then queues or merges it.
@@ -77,12 +78,25 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      # A THIRD-PARTY PIN BUMP IS MERGED BY A HUMAN, never auto-armed (global CLAUDE.md
+      # § Motto, look first). The operator-id gate above let free-rag #7, a
+      # peter-evans/create-pull-request bump opened under the operator's account, merge
+      # itself. pin-guard refuses a PR that changes a `uses:` ref or a flake.lock input
+      # outside kattakath/ismailkattakath (a notice in the log, never a red job), and fails
+      # closed. Pinned by SHA: a reusable workflow resolves `./` against its CALLER.
+      - id: pin-guard
+        uses: kattakath/.github/actions/pin-guard@26c594485af29910d17318ad34ea9f50bbdc30e2 # v1.4.0
+        with:
+          pr-number: ${{ github.event.pull_request.number }}
+          token: ${{ steps.app-token.outputs.token }}
+
       # Idempotent: re-arming an armed PR is a no-op, so `synchronize` re-arms a PR GitHub
       # disarmed (a conflict, a failed required check, a queue ejection) once the fix lands.
       # A PR that is already CLEAN (ready_for_review or reopened after its checks passed)
       # cannot be armed; on a base with no merge queue it is merged directly instead.
       - id: land
         name: Arm or merge this PR
+        if: steps.pin-guard.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}

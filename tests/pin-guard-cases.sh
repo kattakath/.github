@@ -124,6 +124,21 @@ FAKE_DIFF=$t/d5 FAKE_LOCK_FAIL=1 run "lock unreadable" false
 LOG="$t/log" PATH="$t/bin:$PATH" GH_REPO=o/r PR_NUMBER='7; rm' bash "$sut" >/dev/null 2>&1
 check "a non-numeric PR_NUMBER was accepted" test $? = 64
 
+# The wiring (yq): auto-merge.yml runs pin-guard by full SHA before `land`, and `land` runs
+# only when it allowed. Skipped for a mutant run (it tests the script, not the workflow).
+if [ -z "${1:-}" ]; then
+  am="$here/../.github/workflows/auto-merge.yml"
+  yq=${YQ:-yq}
+  # shellcheck disable=SC2016 # yq expressions
+  {
+    check "auto-merge.yml's steps are not app-token, pin-guard, land" test \
+      "$("$yq" '[.jobs.arm.steps[].id] | join(" ")' "$am")" = "app-token pin-guard land"
+    check "pin-guard is not pinned by a full SHA" grep -qE '^ +uses: kattakath/\.github/actions/pin-guard@[0-9a-f]{40} ' "$am"
+    check "land is not gated on pin-guard" test \
+      "$("$yq" '.jobs.arm.steps[] | select(.id == "land") | .if' "$am")" = "steps.pin-guard.outputs.allowed == 'true'"
+  }
+fi
+
 # Mutation checks: each guard, removed, MUST fail a case above, or the cases prove nothing.
 mutant() { # mutant <what> <sed expression> <FAIL line it must produce>
   sed "$2" "$sut" >"$t/mutant.sh"
