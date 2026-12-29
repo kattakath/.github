@@ -30,9 +30,24 @@ permissions:
 
 jobs:
   bump:
+    # A fork has no CI App: skip there, and only there. (A schedule never runs in a fork.)
+    if: ${{ !github.event.repository.fork }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # FAIL CLOSED, never `if: vars.CI_BOT_CLIENT_ID != ''`: that guard turns the job quietly
+      # green the day the variable goes away. Here a missing credential fails the run by name.
+      - name: Require the CI App credentials
+        env:
+          CLIENT_ID: ${{ vars.CI_BOT_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.CI_BOT_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          missing=0
+          [ -n "$CLIENT_ID" ] || { echo "::error::variable CI_BOT_CLIENT_ID is not set (org or repo), so the bump PR cannot be opened"; missing=1; }
+          [ "$HAS_KEY" = true ] || { echo "::error::secret CI_BOT_APP_PRIVATE_KEY is not set (org or repo), so the bump PR cannot be opened"; missing=1; }
+          exit "$missing"
+
       - id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
