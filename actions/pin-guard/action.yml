@@ -1,0 +1,40 @@
+name: pin-guard
+description: >-
+  Decides whether a PR may be auto-armed. It refuses (allowed=false, with the reason in the
+  log) when the PR changes a `uses:` ref or a flake.lock input whose owner is not a fleet
+  owner: a third-party pin bump is merged by a human, never auto-armed. It fails closed:
+  a diff or lock it cannot read refuses too. It never fails the job for a refusal.
+
+inputs:
+  pr-number:
+    description: The PR to check.
+    required: true
+  fleet-owners:
+    description: Space-separated GitHub owners whose pins may be auto-armed.
+    required: false
+    default: kattakath ismailkattakath
+  token:
+    description: A token that can read the PR, its diff and its files.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  allowed:
+    description: "`true` when no third-party pin changes, else `false`."
+    value: ${{ steps.guard.outputs.allowed }}
+  reason:
+    description: Why, one clause per finding.
+    value: ${{ steps.guard.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - id: guard
+      name: Refuse to arm a third-party pin bump
+      shell: bash
+      env:
+        PR_NUMBER: ${{ inputs.pr-number }}
+        FLEET_OWNERS: ${{ inputs.fleet-owners }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+      run: bash "$GITHUB_ACTION_PATH/pin-guard.sh"

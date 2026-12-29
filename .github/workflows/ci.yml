@@ -116,6 +116,8 @@ jobs:
       - run: bash tests/new-repo-cases.sh
       # scripts/repo-entry-rev.sh (bump-repo-entry-rev.yml's decision) against a stub gh.
       - run: bash tests/repo-entry-rev-cases.sh
+      # actions/pin-guard against a stub gh: a third-party pin bump is never auto-armed.
+      - run: bash tests/pin-guard-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper

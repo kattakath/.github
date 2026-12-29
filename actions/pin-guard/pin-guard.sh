@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# pin-guard: may this PR be auto-armed, or does it bump a THIRD-PARTY pin, which a human
+# must merge? (Canon, global CLAUDE.md § Motto "look first": a third-party pin is "bumped by
+# PR — one a human merges, never auto-armed".) Incident: free-rag #7, a create-pull-request
+# pin bump opened under the operator's account, merged itself through auto-merge.yml.
+#
+#   env: GH_REPO=owner/name PR_NUMBER=n GH_TOKEN=... [FLEET_OWNERS="kattakath ismailkattakath"]
+#
+# A PR is REFUSED when its diff
+#   - adds or removes a `uses: <owner>/<repo>...@<ref>` line whose owner is not a fleet owner
+#     (`docker://...` counts as third-party; `./local` paths are the repo's own), or
+#   - changes or adds a flake.lock node whose locked source is not owned by a fleet owner
+#     (owner from `locked.owner`, else from a github.com/<owner>/ URL; unknown = third-party),
+#     comparing the PR head's lock with the merge base's.
+# Comment lines (`# uses: ...`) never count. FAIL CLOSED: a diff or lock that cannot be read
+# refuses too. Prints one line per reason, writes allowed=true|false and reason= to
+# $GITHUB_OUTPUT when set, and exits 0 either way (refusing to arm is not a red build);
+# non-zero only on bad input.
+set -euo pipefail
+: "${GH_REPO:?GH_REPO is required (owner/name)}" "${PR_NUMBER:?PR_NUMBER is required}"
+[[ $PR_NUMBER =~ ^[0-9]+$ ]] || { echo "::error::PR_NUMBER '$PR_NUMBER' is not a number" >&2; exit 64; }
+fleet=" ${FLEET_OWNERS:-kattakath ismailkattakath} "
+fleet=$(tr '[:upper:]' '[:lower:]' <<<"$fleet")
+is_fleet() { case "$fleet" in *" $(tr '[:upper:]' '[:lower:]' <<<"$1") "*) return 0 ;; esac; return 1; }
+
+reasons=()
+decide() {
+  local allowed=true reason="no third-party pin changes"
+  if [ "${#reasons[@]}" -gt 0 ]; then
+    allowed=false
+    reason=$(printf '%s; ' "${reasons[@]}")
+    reason=${reason%; }
+    for r in "${reasons[@]}"; do echo "::notice::pin-guard: not arming #$PR_NUMBER: $r"; done
+    echo "pin-guard: #$PR_NUMBER bumps a third-party pin, so a human merges it (never auto-armed)"
+  else
+    echo "pin-guard: #$PR_NUMBER may be armed ($reason)"
+  fi
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    { echo "allowed=$allowed"; echo "reason=$reason"; } >>"$GITHUB_OUTPUT"
+  fi
+  exit 0
+}
+
+# 1. `uses:` refs on changed (+/-) lines, comments excluded.
+if ! diff=$(gh pr diff "$PR_NUMBER" --repo "$GH_REPO"); then
+  reasons+=("its diff could not be read (fail closed)")
+  decide
+fi
+while IFS= read -r ref; do
+  [ -n "$ref" ] || continue
+  case "$ref" in
+    ./* | ../*) continue ;;
+    docker://*) reasons+=("uses: $ref (a container image)"); continue ;;
+  esac
+  owner=${ref%%/*}
+  is_fleet "$owner" || reasons+=("uses: $ref (owner $owner)")
+done < <(sed -nE "s/^[+-][[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?([^\"'[:space:]#]+).*/\2/p" <<<"$diff" | sort -u)
+
+# 2. flake.lock nodes, head vs merge base.
+locks=$(sed -nE 's#^\+\+\+ b/(.*flake\.lock)$#\1#p; s#^--- a/(.*flake\.lock)$#\1#p' <<<"$diff" | sort -u)
+if [ -n "$locks" ]; then
+  if ! shas=$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json baseRefOid,headRefOid --jq '.baseRefOid + " " + .headRefOid') ||
+    ! base=$(gh api "repos/$GH_REPO/compare/${shas%% *}...${shas##* }" --jq .merge_base_commit.sha); then
+    reasons+=("its flake.lock base could not be read (fail closed)")
+    decide
+  fi
+  head=${shas##* }
+  # lock_at <path> <sha> <side>: the file at that sha. The diff says whether it exists on that
+  # side (`--- /dev/null`: added, `+++ /dev/null`: deleted), so a failed read is never taken
+  # for "absent": it fails the comparison, and the PR is refused.
+  lock_at() {
+    if [ "$3" = new ] && ! grep -qxF -- "+++ b/$1" <<<"$diff"; then echo '{}'; return 0; fi
+    if [ "$3" = old ] && ! grep -qxF -- "--- a/$1" <<<"$diff"; then echo '{}'; return 0; fi
+    gh api "repos/$GH_REPO/contents/$1?ref=$2" -H "Accept: application/vnd.github.raw"
+  }
+  # shellcheck disable=SC2016 # jq program
+  # An owner, else a github.com/<owner>/ URL's owner, else the URL's host (never a fleet
+  # owner, so it refuses), else "?".
+  owners='def owner: (.locked.owner
+      // ((.locked.url // "") | capture("github\\.com[/:](?<o>[^/]+)/").o?)
+      // ((.locked.url // "") | capture("^[a-z+]+://(?<h>[^/]+)").h?)
+      // "?");
+    ($old[0].nodes // {}) as $o
+    | (.nodes // {}) | to_entries[]
+    | select(.key != "root" and .value.locked != null)
+    | select(($o[.key].locked // null) != .value.locked)
+    | "\(.key) \(.value | owner)"'
+  for f in $locks; do
+    if ! new=$(lock_at "$f" "$head" new) || ! old=$(lock_at "$f" "$base" old) ||
+      ! changed=$(jq -r --argjson old "[$old]" "$owners" <<<"$new"); then
+      reasons+=("$f could not be compared (fail closed)")
+      continue
+    fi
+    while read -r node owner; do
+      [ -n "$node" ] || continue
+      is_fleet "$owner" || reasons+=("$f input $node (owner $owner)")
+    done <<<"$changed"
+  done
+fi
+decide
