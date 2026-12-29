@@ -83,11 +83,15 @@ jobs:
       # peter-evans/create-pull-request bump opened under the operator's account, merge
       # itself. pin-guard refuses a PR that changes a `uses:` ref or a flake.lock input
       # outside kattakath/ismailkattakath (a notice in the log, never a red job), and fails
-      # closed. Pinned by SHA: a reusable workflow resolves `./` against its CALLER.
+      # closed. It also DISARMS a refused PR armed by an earlier push: an operator's push
+      # does not drop auto-merge. Red only if that disarm fails. Pinned by SHA, because a
+      # reusable workflow resolves `./` against its CALLER. The SHA is the commit that
+      # adds the disarm, inside v1.4.0; Dependabot moves it to a release tag.
       - id: pin-guard
-        uses: kattakath/.github/actions/pin-guard@26c594485af29910d17318ad34ea9f50bbdc30e2 # v1.4.0
+        uses: kattakath/.github/actions/pin-guard@7b5d8eb5d7f7216bcb41b910e7a8ea327c373885 # v1.4.0
         with:
           pr-number: ${{ github.event.pull_request.number }}
+          disarm: "true"
           token: ${{ steps.app-token.outputs.token }}
 
       # Idempotent: re-arming an armed PR is a no-op, so `synchronize` re-arms a PR GitHub
