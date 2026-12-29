@@ -180,7 +180,7 @@ if [ -z "${1:-}" ]; then
   # shellcheck disable=SC2016 # yq expressions
   {
     check "auto-merge.yml's steps are not app-token, pin-guard, land" test \
-      "$("$yq" '[.jobs.arm.steps[].id] | join(" ")' "$am")" = "app-token pin-guard land"
+      "$("$yq" '[.jobs.arm.steps[].id | select(. != null)] | join(" ")' "$am")" = "app-token pin-guard land"
     check "pin-guard is not pinned by a full SHA" grep -qE '^ +uses: kattakath/\.github/actions/pin-guard@[0-9a-f]{40} ' "$am"
     check "land is not gated on pin-guard" test \
       "$("$yq" '.jobs.arm.steps[] | select(.id == "land") | .if' "$am")" = "steps.pin-guard.outputs.allowed == 'true'"

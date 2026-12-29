@@ -118,6 +118,8 @@ jobs:
       - run: bash tests/repo-entry-rev-cases.sh
       # actions/pin-guard against a stub gh: a third-party pin bump is never auto-armed.
       - run: bash tests/pin-guard-cases.sh
+      # Every create-github-app-token step fails closed first on an empty key (v3.5.0 OIDC fallback).
+      - run: bash tests/app-key-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper

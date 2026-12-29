@@ -67,6 +67,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # FAIL CLOSED on a missing App key: create-github-app-token v3.5.0 makes private-key
+      # optional and falls back to OIDC when it is empty. Only a boolean reaches the step, so
+      # the key itself is never in its environment.
+      - name: Fail closed on a missing App key
+        env:
+          HAS_KEY: ${{ secrets.app-private-key != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret app-private-key is empty, so no App token is minted"; exit 1; }'
+
       - id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
