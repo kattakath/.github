@@ -85,10 +85,9 @@ jobs:
       # outside kattakath/ismailkattakath (a notice in the log, never a red job), and fails
       # closed. It also DISARMS a refused PR armed by an earlier push: an operator's push
       # does not drop auto-merge. Red only if that disarm fails. Pinned by SHA, because a
-      # reusable workflow resolves `./` against its CALLER. The SHA is the commit that
-      # adds the disarm, inside v1.4.0; Dependabot moves it to a release tag.
+      # reusable workflow resolves `./` against its CALLER. The SHA is v1.4.0's tag commit.
       - id: pin-guard
-        uses: kattakath/.github/actions/pin-guard@7b5d8eb5d7f7216bcb41b910e7a8ea327c373885 # v1.4.0
+        uses: kattakath/.github/actions/pin-guard@72ee7b2a4568ec6f409ccdd836cb66edbf96dead # v1.4.0
         with:
           pr-number: ${{ github.event.pull_request.number }}
           disarm: "true"
