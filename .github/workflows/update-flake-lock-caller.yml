@@ -1,0 +1,32 @@
+name: update-flake-lock
+
+# Thin caller, by local path like this repo's other callers, of the shared
+# update-flake-lock.yml: a weekly `nix flake update` as a bump PR that its `land` step arms.
+# Shape: repo-kit's template/.github/workflows/update-flake-lock.yml (fleet audit d5-17), with
+# two changes:
+#   - NO `if: vars.CI_BOT_CLIENT_ID != ''` job guard. It fails open: the day the variable
+#     goes away, the bump stops and the job stays quietly green. Without the guard, a missing
+#     variable fails the reusable's token step. kattakath/.github inherits the org's variable
+#     and secret.
+#   - No heartbeat slug yet: the org has no HC_PING_KEY secret, and the ping is `curl -f`, so
+#     an unregistered slug would fail. Add `heartbeat-slug: dotgithub-update-flake-lock`
+#     when both exist.
+on:
+  schedule:
+    - cron: "23 4 * * 1" # off the hour: GitHub delays and drops runs at :00
+  workflow_dispatch:
+
+concurrency:
+  group: update-flake-lock
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lockfile:
+    uses: ./.github/workflows/update-flake-lock.yml
+    with:
+      client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+    secrets:
+      app-private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
