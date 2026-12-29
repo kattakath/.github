@@ -172,18 +172,53 @@ FAKE_DIFF=$t/d1 DISARM=true FAKE_STATE="null false false" red "PR not found"
 LOG="$t/log" PATH="$t/bin:$PATH" GH_REPO=o/r PR_NUMBER='7; rm' bash "$sut" >/dev/null 2>&1
 check "a non-numeric PR_NUMBER was accepted" test $? = 64
 
-# The wiring (yq): auto-merge.yml runs pin-guard by full SHA before `land`, and `land` runs
-# only when it allowed. Skipped for a mutant run (it tests the script, not the workflow).
-if [ -z "${1:-}" ]; then
-  am="$here/../.github/workflows/auto-merge.yml"
-  yq=${YQ:-yq}
+# The wiring (yq): auto-merge.yml and arm-dependabot.yml run pin-guard by full SHA before
+# `land`, and `land` runs only when it allowed. arm-dependabot.yml runs one `arm` job per
+# listed PR, and pin-guard and land must both read that job's PR. Skipped for a mutant run
+# (it tests the script, not the workflow).
+# wiring <file> <pr expression>: prints one FAIL line per broken wire, nothing when sound.
+wiring() {
+  local f=$1 pr=$2 n
+  n=$(basename "$f")
   # shellcheck disable=SC2016 # yq expressions
   {
-    check "auto-merge.yml's steps are not app-token, pin-guard, land" test \
-      "$("$yq" '[.jobs.arm.steps[].id | select(. != null)] | join(" ")' "$am")" = "app-token pin-guard land"
-    check "pin-guard is not pinned by a full SHA" grep -qE '^ +uses: kattakath/\.github/actions/pin-guard@[0-9a-f]{40} ' "$am"
-    check "land is not gated on pin-guard" test \
-      "$("$yq" '.jobs.arm.steps[] | select(.id == "land") | .if' "$am")" = "steps.pin-guard.outputs.allowed == 'true'"
+    [ "$("$yq" '[.jobs.arm.steps[].id | select(. != null)] | join(" ")' "$f")" = "app-token pin-guard land" ] ||
+      echo "FAIL $n: arm's steps are not app-token, pin-guard, land"
+    grep -qE '^ +uses: kattakath/\.github/actions/pin-guard@[0-9a-f]{40} ' "$f" ||
+      echo "FAIL $n: pin-guard is not pinned by a full SHA"
+    [ "$("$yq" '.jobs.arm.steps[] | select(.id == "land") | .if' "$f")" = "steps.pin-guard.outputs.allowed == 'true'" ] ||
+      echo "FAIL $n: land is not gated on pin-guard"
+    [ "$("$yq" '.jobs.arm.steps[] | select(.id == "pin-guard") | .with.pr-number' "$f")" = "$pr" ] ||
+      echo "FAIL $n: pin-guard does not read $pr"
+    [ "$("$yq" '.jobs.arm.steps[] | select(.id == "pin-guard") | .with.disarm' "$f")" = true ] ||
+      echo "FAIL $n: pin-guard does not disarm"
+  }
+}
+if [ -z "${1:-}" ]; then
+  yq=${YQ:-yq}
+  wfd="$here/../.github/workflows"
+  am="$wfd/auto-merge.yml"
+  ad="$wfd/arm-dependabot.yml"
+  # shellcheck disable=SC2016 # GitHub expressions, not shell
+  {
+    check "auto-merge.yml's wiring" test -z "$(wiring "$am" '${{ github.event.pull_request.number }}' | tee /dev/stderr)"
+    check "arm-dependabot.yml's wiring" test -z "$(wiring "$ad" '${{ matrix.pr }}' | tee /dev/stderr)"
+    check "arm-dependabot.yml's land does not read the matrix PR" test \
+      "$("$yq" '.jobs.arm.steps[] | select(.id == "land") | .env.PR_NUMBER' "$ad")" = '${{ matrix.pr }}'
+    check "arm-dependabot.yml's matrix is not the listed PRs" test \
+      "$("$yq" '.jobs.arm.strategy.matrix.pr' "$ad")" = '${{ fromJSON(needs.list.outputs.prs) }}'
+    # Wiring mutants: each broken wire must be reported.
+    wmut() { # wmut <what> <yq edit> <FAIL text>
+      "$yq" "$2" "$ad" >"$t/ad.yml"
+      if wiring "$t/ad.yml" '${{ matrix.pr }}' | grep -cF -- "$3" >/dev/null; then pass=$((pass + 1)); else
+        fail=$((fail + 1))
+        echo "FAIL wiring mutation ($1): not reported"
+      fi
+    }
+    wmut "land ungated" 'del(.jobs.arm.steps[] | select(.id == "land") | .if)' 'land is not gated'
+    wmut "pin-guard removed" 'del(.jobs.arm.steps[] | select(.id == "pin-guard"))' "arm's steps are not"
+    wmut "pin-guard reads another PR" '(.jobs.arm.steps[] | select(.id == "pin-guard") | .with.pr-number) = "1"' 'does not read'
+    wmut "no disarm" '(.jobs.arm.steps[] | select(.id == "pin-guard") | .with.disarm) = "false"' 'does not disarm'
   }
 fi
 

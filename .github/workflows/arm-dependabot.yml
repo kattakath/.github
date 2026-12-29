@@ -1,6 +1,11 @@
 name: arm-dependabot
 
-# Reusable: arms auto-merge on every open, non-draft, unarmed `dependabot[bot]` PR.
+# Reusable: arms auto-merge on every open, non-draft, unarmed `dependabot[bot]` PR, unless
+# it bumps a THIRD-PARTY pin: actions/pin-guard refuses it (and disarms it if it was armed
+# earlier), and a human merges it. A third-party pin is "bumped by PR, one a human merges,
+# never auto-armed" (global CLAUDE.md § Motto, look first; operator 2026-12-29, after the bot
+# merged jsonresume #29/#31 and skills #209). npm/pip bumps and kattakath/ismailkattakath
+# action bumps carry no third-party `uses:` or flake.lock change, so they still arm.
 #
 # Why a schedule and not auto-merge.yml: "When a Dependabot event triggers a workflow, the
 # only secrets available to the workflow are Dependabot secrets", so the App key resolves
@@ -46,8 +51,36 @@ permissions:
   pull-requests: read
 
 jobs:
+  # One job lists the PRs, then one `arm` job per PR runs pin-guard and the shared `land`
+  # block with PR_NUMBER set. pin-guard decides one PR at a time, and the land block stays
+  # the byte-identical copy (tests/land-cases.sh).
+  list:
+    name: List open Dependabot PRs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      prs: ${{ steps.list.outputs.prs }}
+    steps:
+      - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prs=$(gh pr list --repo "$GH_REPO" --author app/dependabot --state open --limit 100 \
+            --json number,isDraft --jq '[.[] | select(.isDraft | not) | .number]')
+          echo "open Dependabot PRs: $prs"
+          echo "prs=$prs" >>"$GITHUB_OUTPUT"
+
   arm:
-    name: Arm auto-merge on Dependabot PRs
+    name: Arm Dependabot PR ${{ matrix.pr }}
+    needs: list
+    if: needs.list.outputs.prs != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        pr: ${{ fromJSON(needs.list.outputs.prs) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -74,15 +107,25 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      # Third-party pin bumps are never armed: see the header. A refusal is a notice naming
+      # each non-fleet ref, never a red job; red only if disarming an armed refusal fails.
+      - id: pin-guard
+        uses: kattakath/.github/actions/pin-guard@72ee7b2a4568ec6f409ccdd836cb66edbf96dead # v1.4.0
+        with:
+          pr-number: ${{ matrix.pr }}
+          disarm: "true"
+          token: ${{ steps.app-token.outputs.token }}
+
       # Squash is the only method the shared ruleset allows. The author filter is exact
       # (`dependabot` in GraphQL, `app/dependabot` in gh), so other bot lanes are never
       # touched. No `github.event.*` value reaches the shell.
       - id: land
-        name: Arm or merge open dependabot[bot] PRs
+        name: Arm or merge this dependabot[bot] PR
+        if: steps.pin-guard.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ""
+          PR_NUMBER: ${{ matrix.pr }}
         run: |
           set -euo pipefail
           # ONE copy of this block lives in arm-dependabot.yml, auto-merge.yml,
