@@ -10,7 +10,12 @@ name: release
 # tagged SHA (`@<sha> # vX.Y.Z`), which their Dependabot then moves release to release.
 #
 # The version lives in ./VERSION: bump it in the commit that changes what callers get.
-# scripts/check-version.sh (run by ci) fails when caller-facing files changed without one.
+# actions/check-version (run by ci) fails when caller-facing files changed without one.
+#
+# Also a reusable workflow, so a fleet repo that tags its own releases calls this file instead
+# of copying it (one source). The caller triggers on `workflow_run` of its ci, exactly as
+# below, grants `contents: write`, and passes `version-file` when it is not ./VERSION. The
+# `github` context is the caller's, so the job tags the caller's repository.
 # Same shape as kattakath/skills release-tags.yml (version in a file, tag once, skip a
 # version that already has its tag), minus `claude plugin tag`, which only tags plugins.
 #
@@ -21,13 +26,15 @@ on:
     workflows: [ci]
     types: [completed]
     branches: [main]
+  workflow_call:
+    inputs:
+      version-file:
+        description: The file that holds X.Y.Z, relative to the repository root.
+        type: string
+        default: VERSION
 
 permissions:
   contents: write
-
-concurrency:
-  group: release
-  cancel-in-progress: false
 
 jobs:
   tag:
@@ -37,15 +44,20 @@ jobs:
       && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Job-level, so it holds in a caller too. Never cancel: a release half-made is worse.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     steps:
       - name: Release VERSION at the commit ci passed, unless it is already tagged
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          VERSION_FILE: ${{ inputs.version-file || 'VERSION' }}
         run: |
-          ver=$(gh api "repos/$GH_REPO/contents/VERSION?ref=$SHA" --jq .content | base64 -d | tr -d '[:space:]')
-          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION at $SHA is not X.Y.Z: '$ver'"; exit 1; }
+          ver=$(gh api "repos/$GH_REPO/contents/$VERSION_FILE?ref=$SHA" --jq .content | base64 -d | tr -d '[:space:]')
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$VERSION_FILE at $SHA is not X.Y.Z: '$ver'"; exit 1; }
           tag="v$ver"
           if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
             echo "$tag already exists; nothing to release"

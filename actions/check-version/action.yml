@@ -1,0 +1,27 @@
+name: check-version
+description: >-
+  Fail when caller-facing files changed since the last v<VERSION> tag but VERSION did not, so
+  a change callers pin by SHA always ships a tag their Dependabot can offer. A change that only
+  rewrites `uses:` SHA pins passes (a Dependabot bump; it ships with the next release). Pair it
+  with this repository's release.yml, which cuts the tag.
+
+# Needs a checkout with the tags: actions/checkout with fetch-depth: 0, before this step.
+inputs:
+  version-file:
+    description: The file that holds X.Y.Z, relative to the repository root.
+    default: VERSION
+  paths:
+    description: >-
+      Caller-facing pathspecs, space-separated. Empty means actions/** plus every workflow with
+      a `workflow_call:` trigger.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: VERSION is X.Y.Z and bumped when caller-facing files change
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        VERSION_FILE: ${{ inputs.version-file }}
+        PATHS: ${{ inputs.paths }}
+      run: bash "$GITHUB_ACTION_PATH/check-version.sh"
