@@ -10,10 +10,12 @@ name: update-flake-lock
 #     and secret.
 #   - The heartbeat slug is `dotgithub-update-flake-lock` (a healthchecks.io slug cannot
 #     start with a dot). The reusable pings it only on a schedule run and only while the
-#     HC_PING_KEY secret is set, so the ping is skipped with a notice until both exist. This
-#     repo has no such secret today (nix-config holds it as a repo secret; the org holds
-#     none), and the slug is not registered yet (kattakath/.github#8, F52). Register the slug in nix-config's
-#     modules/parts/heartbeats.nix before you set the key: the ping is `curl -f`.
+#     HC_PING_KEY secret is set, so the ping is skipped with a notice until both exist. Both
+#     are absent ON PURPOSE: the healthchecks.io free plan's 20 checks are all in use, and
+#     nix-config's infra/healthchecks/checks.nix refuses a 21st at eval (kattakath/.github#8,
+#     F52, accepted as residue). Leave HC_PING_KEY unset here. If a check frees up, register
+#     the slug in nix-config's modules/parts/heartbeats.nix BEFORE setting the key: the
+#     ping is `curl -f`.
 on:
   schedule:
     - cron: "23 4 * * 1" # off the hour: GitHub delays and drops runs at :00
