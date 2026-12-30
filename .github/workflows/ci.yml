@@ -110,6 +110,9 @@ jobs:
       # update-flake-lock.yml's optional pre-land step: defaults keep today's job, and its
       # script pushes the follow-up commit as the App's bot, against a local bare repo.
       - run: bash tests/pre-land-cases.sh
+      # update-flake-lock.yml's two-lane inputs: defaults keep the one-lane job, and the
+      # input list honours include and exclude, against a fixture flake.lock.
+      - run: bash tests/flake-lock-lanes-cases.sh
       # scripts/apply-ruleset.sh against a stub gh: a failed write must stop the run.
       - run: bash tests/apply-ruleset-cases.sh
       # scripts/new-repo.sh against stub gh/nix/git push: check before create, then resume.

@@ -24,6 +24,9 @@ name: update-flake-lock
 #       with:
 #         client-id: ${{ vars.CI_BOT_CLIENT_ID }}
 #         # inputs-exclude: "nixos-hardware nixpkgs-claude-code"
+#         # inputs-include: "marketplace-foo"  # only these (a second, human-review lane)
+#         # branch: update-flake-lock-marketplaces  # that lane's own PR branch
+#         # land: false                         # that lane waits for a human merge
 #         # heartbeat-slug: my-repo-update-flake-lock
 #         # runs-on: ubuntu-24.04-arm          # a flake with aarch64-linux outputs only
 #         # pre-land-run: nix run .#some-sync  # a follow-up commit on the bump branch
@@ -52,6 +55,13 @@ name: update-flake-lock
 # (zizmor's artipacked check), and the caller's command runs without it in its environment.
 # Unset (the default), the step is skipped and the job is exactly the one without it
 # (tests/pre-land-cases.sh).
+#
+# TWO LANES FROM ONE CALLER: a repo that routes some inputs (third-party pins, bumped by a
+# reviewed PR) to a human calls this twice: once with `inputs-exclude: <list>` (the armed
+# lane), once with `inputs-include: <list>`, its own `branch` and `land: false` (the lane
+# that waits). The action pins then live only here. Gate the second call on a non-empty
+# list: an EMPTY inputs-include means "every root input", not "none". All three default to
+# the one-lane job (tests/flake-lock-lanes-cases.sh).
 
 on:
   workflow_call:
@@ -68,6 +78,26 @@ on:
         type: string
         required: false
         default: ""
+      inputs-include:
+        description: >-
+          Space-separated root flake inputs to update, and no others (inputs-exclude still
+          applies). Empty (the default): every root input. A name flake.lock does not have
+          is skipped with a warning.
+        type: string
+        required: false
+        default: ""
+      branch:
+        description: >-
+          The bump PR's head branch. A second lane from the same caller needs its own.
+        type: string
+        required: false
+        default: update_flake_lock_action
+      land:
+        description: >-
+          Arm or merge the bump PR. false: open it and leave it for a human merge.
+        type: boolean
+        required: false
+        default: true
       pr-title:
         description: The bump PR's title (the squash merge keeps it as the commit subject).
         type: string
@@ -164,10 +194,20 @@ jobs:
       - id: updatable-inputs
         env:
           EXCLUDE: ${{ inputs.inputs-exclude }}
+          INCLUDE: ${{ inputs.inputs-include }}
         run: |
           set -euo pipefail
-          inputs=$(jq -r --arg ex "$EXCLUDE" '($ex | split(" ") | map(select(. != ""))) as $skip
-            | .nodes[.root].inputs | keys[] | select(. as $k | $skip | index($k) | not)' flake.lock | paste -sd' ' -)
+          # An include name the lock does not have would fail `nix flake update`: warn, skip.
+          # shellcheck disable=SC2016 # jq variables, not shell ones
+          for k in $(jq -r --arg in "$INCLUDE" '($in | split(" ") | map(select(. != "")))
+            - (.nodes[.root].inputs | keys) | .[]' flake.lock); do
+            echo "::warning::inputs-include: flake.lock has no root input '$k'; skipped"
+          done
+          # shellcheck disable=SC2016
+          inputs=$(jq -r --arg ex "$EXCLUDE" --arg in "$INCLUDE" '($ex | split(" ") | map(select(. != ""))) as $skip
+            | ($in | split(" ") | map(select(. != ""))) as $only
+            | .nodes[.root].inputs | keys[] | select(. as $k | ($skip | index($k) | not)
+              and (($only | length) == 0 or ($only | index($k) != null)))' flake.lock | paste -sd' ' -)
           echo "updating: ${inputs:-(nothing: every input is held back)}"
           echo "list=$inputs" >>"$GITHUB_OUTPUT"
 
@@ -179,6 +219,7 @@ jobs:
         with:
           inputs: ${{ steps.updatable-inputs.outputs.list }}
           token: ${{ steps.app-token.outputs.token }}
+          branch: ${{ inputs.branch }}
           pr-title: ${{ inputs.pr-title }}
           pr-labels: ${{ inputs.pr-labels }}
           commit-msg: ${{ inputs.commit-msg }}
@@ -223,7 +264,7 @@ jobs:
       # No PR when every input was already fresh: the number is empty and this skips.
       - id: land
         name: Arm or merge the bump PR
-        if: steps.update.outputs.pull-request-number != ''
+        if: inputs.land && steps.update.outputs.pull-request-number != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
