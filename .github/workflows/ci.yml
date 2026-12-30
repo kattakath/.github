@@ -152,7 +152,7 @@ jobs:
       # Fails when a commit in this event's range carries AI attribution (repo-kit's
       # no-ai-trailer). Here, not in a local hook: squash merges skip every local hook.
       # First: its own blob:none checkout must not replace the full one ./actions/gate reads.
-      - uses: ismailkattakath/repo-kit/actions/no-ai-trailer@fd47d3925f5d3d8bfd0d8291c369d5cb7c9addc7 # 2026-12-04
+      - uses: ismailkattakath/repo-kit/actions/no-ai-trailer@c8cb4017cec35dcb4fd65fa7afb34d36e27e709a # 2026-12-04
       - if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: ${{ !cancelled() }}
