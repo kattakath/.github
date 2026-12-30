@@ -58,7 +58,7 @@ jobs:
           echo "body: $n characters"
           [ "$n" -le 60000 ] || { echo "::error::body is $n characters; the limit is 60,000 (see this file's header for the cut rule)"; exit 1; }
 
-      - uses: kattakath/.github/actions/issue-keeper@7a1872e4b244b0b47fbe032c89cdef7536e5d203 # v1.4.2
+      - uses: kattakath/.github/actions/issue-keeper@5c5b7368944b39c33eca0ef16773f1cb453f3927 # v1.5.0
         with:
           title: "canon-review: fleet drift"
           state: ${{ inputs.state }}
