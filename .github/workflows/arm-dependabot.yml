@@ -14,6 +14,13 @@ name: arm-dependabot
 # after the merge (see auto-merge.yml). Copying the key into a Dependabot secret would make
 # a second copy that has to rotate in lockstep.
 #
+# LATENCY IS HOURS, ACCEPTED. GitHub delivers far fewer scheduled runs than the cron asks
+# for: a `41 */6` caller got ~2.4 runs/day over 12-23..12-30, gaps of 8-15 h, and ONE run
+# fleet-wide on 2026-12-30 (~07:10Z). A PR opened after that run is unarmed until the next
+# one fires, so it can wait half a day (agentic-jobseek #15, agentic-nomad #4, skills
+# #226/#227 were merged by hand first). Dispatch the caller to arm at once. The operator
+# kept the schedule-only trigger (2026-12-30) over a `workflow_run` trigger or an hourly cron.
+#
 # Call it from a scheduled workflow:
 #
 #   on:
