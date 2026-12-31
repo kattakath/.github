@@ -26,6 +26,6 @@ here reaches the fleet only through a release. The map is in [README.md](README.
 
 - `shellcheck scripts/*.sh actions/*/*.sh tests/*.sh`
 - `bash tests/<suite>-cases.sh` for each suite you touched. A yq v4 binary is needed for
-  `land-cases`, `pre-land-cases`, `flake-lock-lanes-cases`, `pin-guard-cases` and
-  `app-key-cases`.
+  `land-cases`, `pre-land-cases`, `flake-lock-lanes-cases`, `pin-guard-cases`,
+  `app-key-cases` and `lego-reusables-cases`.
 - `actionlint` and `zizmor --offline .github/workflows/`

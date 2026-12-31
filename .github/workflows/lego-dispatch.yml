@@ -1,0 +1,130 @@
+name: lego-dispatch
+
+# Reusable: tells a lego's consumer (default kattakath/nix-config) that the lego moved, by a
+# `repository_dispatch` of event type `lego-bump` with `client_payload.input` set to the
+# lego's flake-input name. The receiver (nix-config's lego-bump workflow) re-validates that
+# name against its own list and bumps only that one flake.lock node; this side only rings.
+#
+# Call it from a lego's CI, after `gate` (and after promote-stable, when the lego has a
+# `stable` channel), on a push to main only:
+#
+#   lego-dispatch:
+#     if: ${{ !cancelled() && needs.gate.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+#     needs: [gate]
+#     uses: kattakath/.github/.github/workflows/lego-dispatch.yml@<sha> # vX.Y.Z
+#     with:
+#       client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+#       input-name: nix-egress
+#     secrets:
+#       app-private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+#
+# MINTS ONLY ON A PUSH TO MAIN, and fails closed (a red job, never a quiet skip) on anything
+# else. The one exception is `test: true`, honoured only when the CALLER is kattakath/.github,
+# and then only with `target-repo: .github`, which has no `repository_dispatch` receiver. A
+# caller in any other repo that passes `test: true` fails before minting.
+#
+# `input-name` must be ONE line matching ^[a-z0-9][a-z0-9-]*$, checked before minting with
+# bash's whole-string regex (grep is line-based and would pass "a\nb"). `target-repo` must be
+# one plain repo name, because create-github-app-token's `repositories` takes a comma or
+# newline list and "a,b" would mint a two-repo token.
+#
+# The token is the fleet CI App's, for `kattakath/<target-repo>` only, with Contents: write
+# and nothing else: the minimum GitHub documents for "Create a repository dispatch event"
+# (docs.github.com/en/rest/repos/repos#create-a-repository-dispatch-event).
+
+on:
+  workflow_call:
+    inputs:
+      client-id:
+        description: The CI App's client ID (vars.CI_BOT_CLIENT_ID).
+        type: string
+        required: true
+      input-name:
+        description: The lego's flake-input name in the target repo, e.g. nix-egress.
+        type: string
+        required: true
+      target-repo:
+        description: The kattakath repo to ring (its name only).
+        type: string
+        default: nix-config
+      test:
+        description: Test mode, honoured only in kattakath/.github and only with target-repo .github.
+        type: boolean
+        default: false
+    secrets:
+      app-private-key:
+        description: The CI App's private key (secrets.CI_BOT_APP_PRIVATE_KEY).
+        required: true
+
+permissions: {}
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      # Every refusal exits 1 BEFORE any token exists. Inputs reach the script only by env.
+      - id: guard
+        name: Refuse to mint outside a push to main (or a kattakath/.github test), or on a bad name
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          TEST: ${{ inputs.test }}
+          INPUT_NAME: ${{ inputs.input-name }}
+          TARGET: ${{ inputs.target-repo }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # %q shows a newline as $'a\nb', so the log proves which value was refused.
+          if ! [[ "$INPUT_NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::input-name $(printf '%q' "$INPUT_NAME") is not one line matching ^[a-z0-9][a-z0-9-]*\$"; exit 1
+          fi
+          if ! [[ "$TARGET" =~ ^[A-Za-z0-9._-]+$ ]] || [ "$TARGET" = . ] || [ "$TARGET" = .. ]; then
+            echo "::error::target-repo $(printf '%q' "$TARGET") is not one plain repo name"; exit 1
+          fi
+          if [ "$TEST" = true ]; then
+            [ "$REPO" = kattakath/.github ] || { echo "::error::test: true is honoured only in kattakath/.github, not $REPO"; exit 1; }
+            [ "$TARGET" = .github ] || { echo "::error::test: true dispatches only at kattakath/.github, not kattakath/$TARGET"; exit 1; }
+            echo "::notice::test mode: $REPO rings kattakath/.github with input $INPUT_NAME"
+          elif [ "$TEST" = false ]; then
+            [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] || { echo "::error::lego-dispatch mints only on a push to refs/heads/main (got event '$EVENT', ref '$REF')"; exit 1; }
+          else
+            echo "::error::test is neither true nor false: '$TEST'"; exit 1
+          fi
+
+      # FAIL CLOSED on a missing App key: create-github-app-token v3.5.0 makes private-key
+      # optional and falls back to OIDC when it is empty. Only a boolean reaches the step, so
+      # the key itself is never in its environment (tests/app-key-cases.sh).
+      - name: Fail closed on a missing App key
+        env:
+          HAS_KEY: ${{ secrets.app-private-key != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret app-private-key is empty, so no App token is minted"; exit 1; }'
+
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: kattakath
+          repositories: ${{ inputs.target-repo }}
+          permission-contents: write
+
+      - name: Ring the target with lego-bump
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET: ${{ inputs.target-repo }}
+          INPUT_NAME: ${{ inputs.input-name }}
+        run: |
+          set -uo pipefail
+          out=$(gh api -i -X POST "repos/kattakath/$TARGET/dispatches" \
+            -f event_type=lego-bump -f "client_payload[input]=$INPUT_NAME" 2>&1)
+          status=$(printf '%s\n' "$out" | awk '/^HTTP\// { print $2; exit }')
+          if [ "$status" = 204 ]; then
+            echo "dispatched lego-bump ($INPUT_NAME) to kattakath/$TARGET: HTTP 204"
+          else
+            echo "::error::dispatching lego-bump to kattakath/$TARGET failed (HTTP ${status:-no response})"
+            printf '%s\n' "$out" | tail -n 5
+            exit 1
+          fi

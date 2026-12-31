@@ -1,0 +1,155 @@
+name: promote-stable
+
+# Reusable: fast-forwards a release-channel branch (default `stable`) to the caller's green
+# main commit. `stable` is the LAST GREEN MAIN: consumers that pin `ref = "stable"` (store-path
+# marketplaces, lego flake inputs) never see a commit that failed the caller's `gate`.
+# Lifted from kattakath/skills validate.yml's `promote-stable` job (one source from here on);
+# same shape as the docs' release-channel example
+# (code.claude.com/docs/en/plugins/host-marketplace, "Run release channels").
+#
+# Call it from the caller's CI, after `gate`, on a push to main only:
+#
+#   promote-stable:
+#     # `!cancelled()` + an explicit result, not the implicit success(): a skipped `quick`
+#     # job anywhere in the needs chain otherwise skips this job with `gate` green
+#     # (measured in skills: b443131's run).
+#     if: ${{ !cancelled() && needs.gate.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+#     needs: [gate]
+#     uses: kattakath/.github/.github/workflows/promote-stable.yml@<sha> # vX.Y.Z
+#     with:
+#       client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+#     secrets:
+#       app-private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+#
+# MINTS ONLY ON A PUSH TO MAIN, and fails closed (a red job, never a quiet skip) on anything
+# else. The one exception is `test: true`, honoured only when the CALLER is kattakath/.github
+# (`github.repository` is the caller's in a reusable), and then only for a branch named
+# `scratch-*`. A caller in any other repo that passes `test: true` fails before minting.
+#
+# Fast-forward only: `force=false` makes GitHub refuse a non-fast-forward, so an older run
+# finishing after a newer one can never move the branch backwards. GitHub answers that with
+# 422, so ONLY a 422 whose compare shows the branch already at or past this SHA is a notice
+# (a diverged branch also answers 422, and fails). Any other failure (403, 5xx, no response)
+# fails the job, because a channel that silently stops moving freezes every consumer.
+#
+# The token is the fleet CI App's, for the CALLER'S REPO ONLY, with Contents + Workflows:
+# write. GITHUB_TOKEN can never hold Workflows: write, and GitHub lists it as an extra
+# permission of "Update a reference" (docs.github.com/en/rest/authentication/
+# permissions-required-for-github-apps). MEASURED in skills 2026-12-04: 1b55467's run got 403
+# "Resource not accessible by integration" with GITHUB_TOKEN once main had moved on to
+# different workflow files.
+
+on:
+  workflow_call:
+    inputs:
+      client-id:
+        description: The CI App's client ID (vars.CI_BOT_CLIENT_ID).
+        type: string
+        required: true
+      branch:
+        description: The release-channel branch to fast-forward. Created at this SHA if missing.
+        type: string
+        default: stable
+      test:
+        description: Test mode, honoured only in kattakath/.github and only for a scratch-* branch.
+        type: boolean
+        default: false
+    secrets:
+      app-private-key:
+        description: The CI App's private key (secrets.CI_BOT_APP_PRIVATE_KEY).
+        required: true
+
+permissions: {}
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      # Every refusal exits 1 BEFORE any token exists. Inputs reach the script only by env.
+      - id: guard
+        name: Refuse to mint outside a push to main (or a kattakath/.github scratch test)
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          TEST: ${{ inputs.test }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # One plain branch name: no slash, no leading dot or dash, no newline.
+          if ! [[ "$BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::branch $(printf '%q' "$BRANCH") is not one plain branch name"; exit 1
+          fi
+          if [ "$TEST" = true ]; then
+            [ "$REPO" = kattakath/.github ] || { echo "::error::test: true is honoured only in kattakath/.github, not $REPO"; exit 1; }
+            [[ "$BRANCH" == scratch-* ]] || { echo "::error::test: true writes only a scratch-* branch, not '$BRANCH'"; exit 1; }
+            echo "::notice::test mode: $REPO, branch $BRANCH"
+          elif [ "$TEST" = false ]; then
+            [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] || { echo "::error::promote-stable mints only on a push to refs/heads/main (got event '$EVENT', ref '$REF')"; exit 1; }
+          else
+            echo "::error::test is neither true nor false: '$TEST'"; exit 1
+          fi
+          echo "repo-name=${REPO#*/}" >>"$GITHUB_OUTPUT"
+
+      # FAIL CLOSED on a missing App key: create-github-app-token v3.5.0 makes private-key
+      # optional and falls back to OIDC when it is empty. Only a boolean reaches the step, so
+      # the key itself is never in its environment (tests/app-key-cases.sh).
+      - name: Fail closed on a missing App key
+        env:
+          HAS_KEY: ${{ secrets.app-private-key != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret app-private-key is empty, so no App token is minted"; exit 1; }'
+
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          # The caller's repo only, named explicitly (never the whole installation).
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.guard.outputs.repo-name }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Fast-forward the branch to this green commit
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -uo pipefail
+          if ! gh api "repos/$REPO/git/ref/heads/$BRANCH" --silent 2>/dev/null; then
+            gh api -X POST "repos/$REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$SHA" --silent || {
+              echo "::error::creating $BRANCH at $SHA failed"; exit 1; }
+            echo "created $BRANCH at $SHA"
+          elif out=$(gh api -i -X PATCH "repos/$REPO/git/refs/heads/$BRANCH" -f sha="$SHA" -F force=false 2>&1); then
+            echo "$BRANCH -> $SHA"
+          else
+            # `-i` prints the status line even on an error; no such line means no response.
+            status=$(printf '%s\n' "$out" | awk '/^HTTP\// { print $2; exit }')
+            if [ "$status" = 422 ]; then
+              # 422 is ANY non-fast-forward. Benign only when the branch already descends from
+              # this SHA (a newer green run promoted first); a diverged branch (a hand push, a
+              # history rewrite) also answers 422 and would otherwise freeze silently.
+              # compare/BASE...HEAD: "ahead" = the branch has commits past SHA and none it lacks.
+              rel=$(gh api "repos/$REPO/compare/$SHA...$BRANCH" --jq .status 2>&1) || rel="compare failed: $rel"
+              case "$rel" in
+                ahead|identical)
+                  echo "::notice::$BRANCH not moved to $SHA (422; compare says $BRANCH is '$rel': a newer run already promoted)" ;;
+                *)
+                  echo "::error::$BRANCH not moved to $SHA (422) and compare says $BRANCH is '$rel', not a descendant of it: a diverged $BRANCH never fast-forwards again. Reset it to a green main commit by hand."
+                  exit 1 ;;
+              esac
+            elif [ "$status" = 403 ]; then
+              echo "::error::promoting $BRANCH to $SHA failed (HTTP 403): the App lacks Workflows: write (most likely; check the CI App's permissions and that the installation accepted them)"
+              printf '%s\n' "$out" | tail -n 5
+              exit 1
+            else
+              echo "::error::promoting $BRANCH to $SHA failed (HTTP ${status:-no response})"
+              printf '%s\n' "$out" | tail -n 5
+              exit 1
+            fi
+          fi
