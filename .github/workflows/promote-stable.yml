@@ -135,7 +135,8 @@ jobs:
               # this SHA (a newer green run promoted first); a diverged branch (a hand push, a
               # history rewrite) also answers 422 and would otherwise freeze silently.
               # compare/BASE...HEAD: "ahead" = the branch has commits past SHA and none it lacks.
-              rel=$(gh api "repos/$REPO/compare/$SHA...$BRANCH" --jq .status 2>&1) || rel="compare failed: $rel"
+              # heads/<branch>, so a tag with the same name can never stand in for the branch.
+              rel=$(gh api "repos/$REPO/compare/$SHA...heads/$BRANCH" --jq .status 2>&1) || rel="compare failed: $rel"
               case "$rel" in
                 ahead|identical)
                   echo "::notice::$BRANCH not moved to $SHA (422; compare says $BRANCH is '$rel': a newer run already promoted)" ;;
