@@ -88,7 +88,7 @@ jobs:
             [[ "$BRANCH" == scratch-* ]] || { echo "::error::test: true writes only a scratch-* branch, not '$BRANCH'"; exit 1; }
             echo "::notice::test mode: $REPO, branch $BRANCH"
           elif [ "$TEST" = false ]; then
-            [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] || { echo "::error::promote-stable mints only on a push to refs/heads/main (got event '$EVENT', ref '$REF')"; exit 1; }
+            { [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; } || { echo "::error::promote-stable mints only on a push to refs/heads/main (got event '$EVENT', ref '$REF')"; exit 1; }
           else
             echo "::error::test is neither true nor false: '$TEST'"; exit 1
           fi

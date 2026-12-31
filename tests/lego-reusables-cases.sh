@@ -197,11 +197,11 @@ if [ -z "${LEGO_MUTANT:-}" ]; then
   }
   # shellcheck disable=SC2016 # literal workflow text, not shell
   {
-    mutant "ps: main check dropped" promote-stable.yml '[ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] ||' 'true ||' 'FAIL ps: push to a branch'
+    mutant "ps: main check dropped" promote-stable.yml '{ [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; } ||' 'true ||' 'FAIL ps: push to a branch'
     mutant "ps: test repo check dropped" promote-stable.yml '[ "$REPO" = kattakath/.github ] ||' 'true ||' 'FAIL ps: test outside .github'
     mutant "ps: scratch check dropped" promote-stable.yml '[[ "$BRANCH" == scratch-* ]] ||' 'true ||' 'FAIL ps: test in .github on a non-scratch branch'
     mutant "ps: branch check dropped" promote-stable.yml 'if ! [[ "$BRANCH" =~' 'if false && [[ "$BRANCH" =~' 'FAIL ps: branch with a slash'
-    mutant "ld: main check dropped" lego-dispatch.yml '[ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] ||' 'true ||' 'FAIL ld: push to a branch'
+    mutant "ld: main check dropped" lego-dispatch.yml '{ [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; } ||' 'true ||' 'FAIL ld: push to a branch'
     mutant "ld: name check made line-based (grep)" lego-dispatch.yml 'if ! [[ "$INPUT_NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then' "if ! grep -Eq '^[a-z0-9][a-z0-9-]*\$' <<<\"\$INPUT_NAME\"; then" 'FAIL ld: input-name with a newline'
     mutant "ld: target check dropped" lego-dispatch.yml 'if ! [[ "$TARGET" =~' 'if false && [[ "$TARGET" =~' 'FAIL ld: target with a comma'
     mutant "ld: test target check dropped" lego-dispatch.yml '[ "$TARGET" = .github ] ||' 'true ||' 'FAIL ld: test in .github at nix-config'

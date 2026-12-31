@@ -89,7 +89,7 @@ jobs:
             [ "$TARGET" = .github ] || { echo "::error::test: true dispatches only at kattakath/.github, not kattakath/$TARGET"; exit 1; }
             echo "::notice::test mode: $REPO rings kattakath/.github with input $INPUT_NAME"
           elif [ "$TEST" = false ]; then
-            [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] || { echo "::error::lego-dispatch mints only on a push to refs/heads/main (got event '$EVENT', ref '$REF')"; exit 1; }
+            { [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; } || { echo "::error::lego-dispatch mints only on a push to refs/heads/main (got event '$EVENT', ref '$REF')"; exit 1; }
           else
             echo "::error::test is neither true nor false: '$TEST'"; exit 1
           fi
