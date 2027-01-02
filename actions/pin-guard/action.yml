@@ -27,6 +27,13 @@ inputs:
       needs pull_requests write. The step fails if disarming fails.
     required: false
     default: "true"
+  vet-bot-id:
+    description: >-
+      Opt-in. The numeric id of the bot whose pin-vet comment (scripts/pin-vet.sh, posted by
+      pr-steward.yml) may lift a refusal: only its `clean` verdict for the PR's current head,
+      and never a fail-closed one. Empty (the default): every third-party pin is refused.
+    required: false
+    default: ""
   token:
     description: >-
       A token that can read the PR, its diff and its files (contents read, pull_requests
@@ -36,8 +43,11 @@ inputs:
 
 outputs:
   allowed:
-    description: "`true` when no third-party pin changes, else `false`."
+    description: "`true` when no third-party pin changes (or they were vetted CLEAN at this head), else `false`."
     value: ${{ steps.guard.outputs.allowed }}
+  vetted:
+    description: "`true` when `allowed` rests on a pin-vet CLEAN verdict for the current head."
+    value: ${{ steps.guard.outputs.vetted }}
   reason:
     description: Why, one clause per finding.
     value: ${{ steps.guard.outputs.reason }}
@@ -52,6 +62,7 @@ runs:
         PR_NUMBER: ${{ inputs.pr-number }}
         FLEET_OWNERS: ${{ inputs.fleet-owners }}
         DISARM: ${{ inputs.disarm }}
+        VET_BOT_ID: ${{ inputs.vet-bot-id }}
         GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ inputs.repo }}
       run: bash "$GITHUB_ACTION_PATH/pin-guard.sh"

@@ -25,6 +25,7 @@ case "$1 $2" in
   "api graphql")
     case "$*" in
       *dequeuePullRequest*) exit "${FAKE_DEQ_FAIL:-0}" ;;
+      *comments*) [ -n "${FAKE_VET:-}" ] || exit 1; cat "$FAKE_VET" ;;
       *) [ "${FAKE_STATE_FAIL:-0}" = 1 ] && exit 1; echo "${FAKE_STATE:-PR_x false false}" ;;
     esac ;;
   "api repos/"*/compare/*) echo M ;;
@@ -86,7 +87,34 @@ diff_of "$W" '-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b0
   '+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4' >"$t/d1"
 FAKE_DIFF=$t/d1 run "third-party uses: bump" false
 check "the refusal does not name the action" grep -q 'not arming #7: uses: peter-evans/create-pull-request@' "$t/out"
-check "the refusal does not say a human merges it" grep -q 'a human merges it' "$t/out"
+check "the refusal does not say it waits for pin-vet" grep -q 'held until pin-vet says CLEAN for its head' "$t/out"
+check "a refusal did not write vetted=false" grep -qx 'vetted=false' "$t/out.gh"
+
+# pin-vet (opt-in, VET_BOT_ID): only the bot's `clean` comment for the CURRENT head lifts a
+# refusal, and never a fail-closed one.
+H40=ffffffffffffffffffffffffffffffffffffffff O40=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+vet() { # vet <author id> <head in the marker> <verdict>
+  jq -nc --argjson id "$1" --arg h "$2" --arg v "$3" --arg cur "$H40" \
+    '{data: {repository: {pullRequest: {headRefOid: $cur, comments: {nodes: [
+       {author: {databaseId: 1}, body: "unrelated"},
+       {author: {databaseId: $id}, body: "<!-- pin-vet head=\($h) verdict=\($v) -->\n**pin-vet**"}]}}}}}' >"$t/vet.json"
+}
+export VET_BOT_ID FAKE_VET
+vet 42 "$H40" clean
+FAKE_VET=$t/vet.json VET_BOT_ID=42 FAKE_DIFF=$t/d1 run "a clean vet for this head by the bot" true
+check "a vetted allow did not write vetted=true" grep -qx 'vetted=true' "$t/out.gh"
+FAKE_VET=$t/vet.json VET_BOT_ID="" FAKE_DIFF=$t/d1 run "a clean vet, but vet-bot-id unset" false
+vet 43 "$H40" clean
+FAKE_VET=$t/vet.json VET_BOT_ID=42 FAKE_DIFF=$t/d1 run "a clean vet by another account" false
+vet 42 "$O40" clean
+FAKE_VET=$t/vet.json VET_BOT_ID=42 FAKE_DIFF=$t/d1 run "a clean vet for an older head" false
+vet 42 "$H40" hold
+FAKE_VET=$t/vet.json VET_BOT_ID=42 FAKE_DIFF=$t/d1 run "a hold vet" false
+vet 42 "$H40" clean
+FAKE_VET="" VET_BOT_ID=42 FAKE_DIFF=$t/d1 run "a vet read that fails" false
+FAKE_VET=$t/vet.json VET_BOT_ID=42 FAKE_DIFF=$t/d1 FAKE_DIFF_FAIL=1 run "a clean vet over a fail-closed refusal" false
+vet 0 "$H40" clean # an unset org variable must never match an id-less author
+FAKE_VET=$t/vet.json VET_BOT_ID=0 FAKE_DIFF=$t/d1 run "vet-bot-id 0" false
 
 # Fleet-owned pin bump (kattakath/.github #7): arm, both owners, any case.
 diff_of "$W" '-      - uses: kattakath/.github/actions/issue-keeper@aaaa # v1.0.2' \
@@ -245,6 +273,11 @@ if [ -z "${PIN_GUARD_MUTANT:-}" ]; then
   mutant "a null PR reads as unarmed" 's/  if \[ -z "$id" \] || \[ "$id" = null \]; then/  if false; then/' 'FAIL PR not found'
   mutant "a binary lock is unseen" 's/      reasons+=("$f has no text diff (fail closed)")/      :/' 'FAIL binary lock'
   mutant "any forge owner is trusted" 's/if .locked.type == "github" then .locked.owner else null end/.locked.owner/' 'FAIL gitlab owner kattakath'
+  mutant "any author's vet counts" 's/select(.author.databaseId == $bot) | .body/.body/' 'FAIL a clean vet by another account'
+  mutant "an old head's vet counts" 's/ | select(.h == $h) | .v\] | last/ | .v] | last/' 'FAIL a clean vet for an older head'
+  mutant "a hold vet counts" 's/  \[ "$h" = clean \]$/  [ -n "$h" ]/' 'FAIL a hold vet'
+  mutant "a vet lifts fail-closed" "s/if ! grep -qF '(fail closed)' <<<\"\$reason\" \&\& vetted_clean; then/if vetted_clean; then/" 'FAIL a clean vet over a fail-closed refusal'
+  mutant "vet on without an id" 's/  \[\[ ${VET_BOT_ID:-} =~ ^\[1-9\]\[0-9\]\*$ \]\] || return 1/  :/' 'FAIL vet-bot-id 0'
   mutant "unanchored github.com" 's/capture("^\[a-z+\]+:\/\/(\[^\/@\]+@)?github/capture("github/' 'FAIL look-alike host'
   mutant "comments count" 's/(-\[\[:space:\]\]+)?uses:/(#[[:space:]]*)?(-[[:space:]]+)?uses:/' 'FAIL comment and local path'
 fi

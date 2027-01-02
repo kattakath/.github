@@ -33,7 +33,7 @@ check "a job other than alarm sets permissions" eq "$(y '[.jobs | to_entries[] |
 check "alarm's permissions are not contents read + issues write" eq "$(y '.jobs.alarm.permissions | to_entries | map(.key + "=" + .value) | join(" ")')" "contents=read issues=write"
 check "a checkout fetches a ref or keeps credentials" eq \
   "$(y '[.jobs[].steps[] | select(.uses // "" | test("^actions/checkout@")) | select(.with.ref != null or .with.persist-credentials != false)] | length')" 0
-check "the jobs are not plan arm report alarm" eq "$(y '.jobs | keys | join(" ")')" "plan arm report alarm"
+check "the jobs are not plan vet arm report alarm" eq "$(y '.jobs | keys | join(" ")')" "plan vet arm report alarm"
 # Who is armed: numeric ids only, the operator by the org variable.
 check "ALLOWED_IDS is not the operator + dependabot + this App + the sandbox App" eq \
   "$(y '.jobs.plan.steps[] | select(.id == "plan") | .env.ALLOWED_IDS')" '${{ vars.OPERATOR_ID }} 49699333 325621243 372387695'
@@ -55,17 +55,30 @@ arm_tok='.jobs.arm.steps[] | select(.id == "app-token") | .with'
 check "the arm token is not scoped to the PR's repo" eq "$(y "$arm_tok | .owner + \" \" + .repositories")" '${{ matrix.owner }} ${{ matrix.name }}'
 check "the arm token is not contents+pull_requests write only" eq \
   "$(y "$arm_tok | with_entries(select(.key | test(\"^permission-\"))) | to_entries | map(.key + \"=\" + .value) | join(\" \")")" "permission-contents=write permission-pull-requests=write"
-check "the arm steps are not checkout, key check, token, pin-guard, land" eq \
+check "the arm steps are not checkout, key check, token, record, pin-guard, bound, land" eq \
   "$(y '[.jobs.arm.steps[] | .id // .uses // .name] | join(" | ")')" \
-  "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 | Fail closed on a missing App key | app-token | pin-guard | land"
+  "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 | Fail closed on a missing App key | app-token | record | pin-guard | bound | land"
 check "pin-guard is not this checkout's, for the matrix repo and PR" eq \
   "$(y '.jobs.arm.steps[] | select(.id == "pin-guard") | .uses + " " + .with.repo + " " + .with.pr-number')" './actions/pin-guard ${{ matrix.repo }} ${{ matrix.pr }}'
 check "pin-guard disarms in a dry run" eq "$(y '.jobs.arm.steps[] | select(.id == "pin-guard") | .with.disarm')" "\${{ inputs.dry-run && 'false' || 'true' }}"
 check "land does not wait for pin-guard and skip a dry run" eq \
-  "$(y '.jobs.arm.steps[] | select(.id == "land") | .if')" "steps.pin-guard.outputs.allowed == 'true' && !inputs.dry-run"
+  "$(y '.jobs.arm.steps[] | select(.id == "land") | .if')" "steps.pin-guard.outputs.allowed == 'true' && (steps.pin-guard.outputs.vetted != 'true' || steps.bound.outputs.ok == 'true') && !inputs.dry-run"
 check "land does not act on the matrix repo and PR" eq \
   "$(y '.jobs.arm.steps[] | select(.id == "land") | .env.GH_REPO + " " + .env.PR_NUMBER')" '${{ matrix.repo }} ${{ matrix.pr }}'
-check "report runs in a dry run" eq "$(y '.jobs.report.if')" '${{ !inputs.dry-run }}'
+check "report runs in a dry run" eq "$(y '.jobs.report.if')" "\${{ !cancelled() && needs.plan.result == 'success' && !inputs.dry-run }}"
+# The vet job: no write token anywhere in it, the agent secret only in the vet step, the
+# verdict only from the CI App's bot, pin-guard honouring only that bot, record skipped dry.
+check "the vet job mints a token that can write" eq \
+  "$(y '[.jobs.vet.steps[] | select(.uses // "" | test("create-github-app-token")) | .with | to_entries[] | select(.key | test("^permission-")) | .value] | unique | join(" ")')" "read"
+check "the Claude secret reaches a step other than vet" eq \
+  "$(y '[.jobs[] as $j | $j.steps[] | select((.env // {}) | tostring | test("CLAUDE_CODE_OAUTH_TOKEN")) | .id // .name] | join(" ")')" "vet"
+check "the vet job sets permissions or env beyond contents read" eq "$(y '(.jobs.vet.permissions // {}) | length')" 0
+check "the vet's bot id is not the CI App's" eq "$(y '.jobs.vet.steps[] | select(.id == "vet") | .env.VET_BOT_ID')" "325621243"
+check "pin-guard does not honour only the CI App's vet" eq "$(y '.jobs.arm.steps[] | select(.id == "pin-guard") | .with.vet-bot-id')" "325621243"
+check "record runs in a dry run" eq "$(y '.jobs.arm.steps[] | select(.id == "record") | .if')" '${{ !inputs.dry-run }}'
+check "bound does not run for a vetted pin only" eq "$(y '.jobs.arm.steps[] | select(.id == "bound") | .if')" "steps.pin-guard.outputs.vetted == 'true'"
+check "the Claude CLI is not pinned" has "$(y '.jobs.vet.steps[] | select(.name == "Install the Claude CLI") | .env.CLAUDE_CLI_VERSION')" "."
+check "alarm does not watch the vet job" eq "$(y '.jobs.alarm.needs | join(" ")')" "plan vet arm report"
 check "alarm runs in a dry run or on cancel" eq "$(y '.jobs.alarm.if')" '${{ !cancelled() && !inputs.dry-run }}'
 check "the report tokens are not issues write only" eq \
   "$(y '[.jobs.report.steps[] | select(.uses // "" | test("create-github-app-token")) | .with | with_entries(select(.key | test("^permission-"))) | to_entries[] | .key + "=" + .value] | unique | join(" ")')" "permission-issues=write"
@@ -213,6 +226,13 @@ if [ -z "${1:-}" ]; then
     ymutant "land ignores pin-guard" '(.jobs.arm.steps[] | select(.id == "land") | .if) = "!inputs.dry-run"' "FAIL land does not wait for pin-guard"
     ymutant "land in a dry run" '(.jobs.arm.steps[] | select(.id == "land") | .if) = "steps.pin-guard.outputs.allowed == '"'true'"'"' "FAIL land does not wait for pin-guard"
     ymutant "report in a dry run" 'del(.jobs.report.if)' "FAIL report runs in a dry run"
+    ymutant "vet token writes" '(.jobs.vet.steps[] | select(.id == "read-kattakath") | .with.permission-pull-requests) = "write"' "FAIL the vet job mints a token that can write"
+    ymutant "Claude secret in arm" '(.jobs.arm.steps[] | select(.id == "record") | .env.C) = "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"' "FAIL the Claude secret reaches a step other than vet"
+    ymutant "vet job writes" '.jobs.vet.permissions.pull-requests = "write"' "FAIL the vet job sets permissions"
+    ymutant "any bot's vet" '(.jobs.arm.steps[] | select(.id == "pin-guard") | .with.vet-bot-id) = "${{ vars.OPERATOR_ID }}"' "FAIL pin-guard does not honour only the CI App's vet"
+    ymutant "record in a dry run" 'del(.jobs.arm.steps[] | select(.id == "record") | .if)' "FAIL record runs in a dry run"
+    ymutant "land ignores bound" '(.jobs.arm.steps[] | select(.id == "land") | .if) = "steps.pin-guard.outputs.allowed == '"'true'"' && !inputs.dry-run"' "FAIL land does not wait for pin-guard"
+    ymutant "alarm ignores vet" '.jobs.alarm.needs = ["plan", "arm", "report"]' "FAIL alarm does not watch the vet job"
     ymutant "report token writes PRs" '(.jobs.report.steps[] | select(.id == "issues-kattakath") | .with.permission-pull-requests) = "write"' "FAIL the report tokens are not issues write only"
     mutant "fork armed" plan 'and (.isCrossRepository == false) and (.isDraft == false))' 'and (.isDraft == false))' "FAIL a fork PR was armed"
     mutant "draft armed" plan 'and (.isCrossRepository == false) and (.isDraft == false))' 'and (.isCrossRepository == false))' "FAIL a draft was armed"

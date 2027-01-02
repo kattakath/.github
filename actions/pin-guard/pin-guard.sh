@@ -25,19 +25,38 @@ fleet=$(tr '[:upper:]' '[:lower:]' <<<"$fleet")
 is_fleet() { case "$fleet" in *" $(tr '[:upper:]' '[:lower:]' <<<"$1") "*) return 0 ;; esac; return 1; }
 
 reasons=()
+# vetted_clean: VET_BOT_ID set (opt-in; pr-steward.yml passes the CI App's bot id) and that
+# bot's pin-vet comment says `clean` for the PR's CURRENT head sha (scripts/pin-vet.sh). A
+# comment by anyone else, or for an older head, counts for nothing.
+vetted_clean() {
+  [[ ${VET_BOT_ID:-} =~ ^[1-9][0-9]*$ ]] || return 1
+  local q h
+  # shellcheck disable=SC2016 # GraphQL and jq variables
+  q='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){headRefOid comments(last:50){nodes{author{... on Bot{databaseId} ... on User{databaseId}} body}}}}}'
+  h=$(gh api graphql -f query="$q" -F o="${GH_REPO%%/*}" -F r="${GH_REPO#*/}" -F n="$PR_NUMBER" |
+    jq -r --argjson bot "$VET_BOT_ID" '.data.repository.pullRequest | .headRefOid as $h | [.comments.nodes[] | select(.author.databaseId == $bot) | .body
+      | capture("^<!-- pin-vet head=(?<h>[0-9a-f]{40}) verdict=(?<v>clean|hold) -->") | select(.h == $h) | .v] | last // ""') || return 1
+  [ "$h" = clean ]
+}
 decide() {
-  local allowed=true reason="no third-party pin changes"
+  local allowed=true reason="no third-party pin changes" vetted=false
   if [ "${#reasons[@]}" -gt 0 ]; then
     allowed=false
     reason=$(printf '%s; ' "${reasons[@]}")
     reason=${reason%; }
-    for r in "${reasons[@]}"; do echo "::notice::pin-guard: not arming #$PR_NUMBER: $r"; done
-    echo "pin-guard: #$PR_NUMBER bumps a third-party pin, so a human merges it (never auto-armed)"
+    # A fail-closed reason (unreadable diff or lock) is never lifted by a vet.
+    if ! grep -qF '(fail closed)' <<<"$reason" && vetted_clean; then
+      allowed=true vetted=true
+      echo "pin-guard: #$PR_NUMBER may be armed: its third-party pins were vetted CLEAN at this head ($reason)"
+    else
+      for r in "${reasons[@]}"; do echo "::notice::pin-guard: not arming #$PR_NUMBER: $r"; done
+      echo "pin-guard: #$PR_NUMBER bumps a third-party pin, so it is held until pin-vet says CLEAN for its head"
+    fi
   else
     echo "pin-guard: #$PR_NUMBER may be armed ($reason)"
   fi
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    { echo "allowed=$allowed"; echo "reason=$reason"; } >>"$GITHUB_OUTPUT"
+    { echo "allowed=$allowed"; echo "reason=$reason"; echo "vetted=$vetted"; } >>"$GITHUB_OUTPUT"
   fi
   if [ "$allowed" = false ] && [ "${DISARM:-false}" = true ]; then disarm; fi
   exit 0

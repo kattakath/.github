@@ -26,7 +26,9 @@ name: pr-steward
 # TOKENS. Every App token names its repositories (zizmor github-app): the plan reads with
 # read-only tokens for the fleet repos, one per owner; each arm job mints a token for ITS
 # repo only (contents + pull_requests write); the report job mints issues write for the
-# fleet repos. No step runs code from a PR: everything is API calls. A fleet repo the App is
+# fleet repos; the vet job holds only read-only tokens and the Claude OAuth token, which no
+# other step sees. No step runs code from a PR or an upstream: the vet's agent READS an
+# upstream diff as data (Read tool only, env stripped). A fleet repo the App is
 # not installed on fails the token mint for its owner, so that run arms and reports nothing
 # and the alarm issue ("PR steward is failing") fires here: install the App, then rerun.
 #
@@ -131,10 +133,101 @@ jobs:
           STUCK_HOURS: "6"
         run: FLEET_FILE="$RUNNER_TEMP/fleet-repos.txt" bash scripts/pr-steward-plan.sh
 
-  arm:
-    name: Arm ${{ matrix.repo }}#${{ matrix.pr }}
+  # THE PIN VET (operator, 2027-01-02): a third-party pin no longer waits for a human.
+  # scripts/pin-vet.sh checks every changed third-party pin mechanically (same source, a
+  # fast-forward, FlakeHub nixpkgs through one named map, CI green at the head), and asks
+  # a read-only Claude agent about a `uses:` ref or a `flake: false` source. This job holds
+  # NO App write token: the agent reads untrusted upstream text, so it sits apart from any
+  # credential that can write (the 1.9.0 pre-land lesson). Its tokens are read-only, and the
+  # agent's only output is a fixed schema. The verdict travels as a job output; `arm` posts it
+  # as the CI App's PR comment bound to the head sha, which pin-guard then honours.
+  vet:
     needs: plan
     if: needs.plan.outputs.arm != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      verdicts: ${{ steps.vet.outputs.verdicts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fail closed on a missing App key
+        if: needs.plan.outputs.repos-kattakath != ''
+        env:
+          HAS_KEY: ${{ secrets.CI_BOT_APP_PRIVATE_KEY != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret CI_BOT_APP_PRIVATE_KEY is empty, so no App token is minted"; exit 1; }'
+
+      - id: read-kattakath
+        if: needs.plan.outputs.repos-kattakath != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+          owner: kattakath
+          repositories: ${{ needs.plan.outputs.repos-kattakath }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Fail closed on a missing App key
+        if: needs.plan.outputs.repos-ismailkattakath != ''
+        env:
+          HAS_KEY: ${{ secrets.CI_BOT_APP_PRIVATE_KEY != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret CI_BOT_APP_PRIVATE_KEY is empty, so no App token is minted"; exit 1; }'
+
+      - id: read-ismailkattakath
+        if: needs.plan.outputs.repos-ismailkattakath != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+          owner: ismailkattakath
+          repositories: ${{ needs.plan.outputs.repos-ismailkattakath }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      # PINNED, never "latest" (plugin-ci.yml's reason). Raise it on a change of its own.
+      - name: Install the Claude CLI
+        env:
+          CLAUDE_CLI_VERSION: 2.1.332
+        run: |
+          set -euo pipefail
+          [[ "$CLAUDE_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::CLAUDE_CLI_VERSION is not X.Y.Z"; exit 1; }
+          # An exact version: npm never lets a published version be replaced, and checks its
+          # registry integrity hash. plugin-ci.yml pins the same version.
+          npm install -g --no-fund --no-audit "@anthropic-ai/claude-code@$CLAUDE_CLI_VERSION" >/dev/null # zizmor: ignore[adhoc-packages]
+          claude --version
+
+      - id: vet
+        name: Vet each PR's third-party pins
+        env:
+          ARM: ${{ needs.plan.outputs.arm }}
+          TOKEN_kattakath: ${{ steps.read-kattakath.outputs.token }}
+          TOKEN_ismailkattakath: ${{ steps.read-ismailkattakath.outputs.token }}
+          FLEET_OWNERS: ${{ env.FLEET_OWNERS }}
+          VET_BOT_ID: "325621243" # ismailkattakath-ci[bot], the only account whose verdict counts
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          all='{}'
+          while IFS=$'\t' read -r repo pr; do
+            owner=${repo%%/*} var="TOKEN_${owner//-/_}"
+            work=$(mktemp -d)
+            mkdir "$work/home"
+            # A fresh HOME: no user settings, plugins or memory reach the agent.
+            line=$(HOME="$work/home" REPO=$repo PR=$pr WORK=$work GH_TOKEN=${!var} bash scripts/pin-vet.sh) ||
+              line=$(jq -nc --arg r "$repo" --argjson p "$pr" '{repo: $r, pr: $p, head: "", verdict: "hold", cached: false, reasons: ["pin-vet failed"]}')
+            echo "$line"
+            all=$(jq -c --argjson l "$line" '. + {"\($l.repo)#\($l.pr)": $l}' <<<"$all")
+          done < <(jq -r '.[] | [.repo, .pr] | @tsv' <<<"$ARM")
+          echo "verdicts=$all" >>"$GITHUB_OUTPUT"
+
+  arm:
+    name: Arm ${{ matrix.repo }}#${{ matrix.pr }}
+    needs: [plan, vet]
+    # A failed vet must not stop the arming of PRs with no third-party pin.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.arm != '[]' }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -162,19 +255,73 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      # A third-party pin bump is held (and disarmed if armed) until its CI vet is CLEAN.
-      # From this checkout, so the guard is the one this commit tested.
+      # The vet job's verdict for THIS PR becomes the CI App's comment, bound to the head it
+      # vetted: `<!-- pin-vet head=<sha> verdict=clean|hold -->`. Only a new (not cached)
+      # clean or hold verdict is posted, and never in a dry run.
+      - id: record
+        name: Record the pin-vet verdict
+        if: ${{ !inputs.dry-run }}
+        env:
+          VERDICT: ${{ toJSON(fromJSON(needs.vet.outputs.verdicts || '{}')[format('{0}#{1}', matrix.repo, matrix.pr)]) }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ matrix.repo }}
+          PR_NUMBER: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          read -r v head cached < <(jq -r 'if . == null then "none - true" else "\(.verdict) \(.head) \(.cached)" end' <<<"$VERDICT")
+          case "$v" in clean | hold) ;; *) echo "pin-vet: #$PR_NUMBER: $v, nothing to record"; exit 0 ;; esac
+          [ "$cached" = false ] || { echo "pin-vet: #$PR_NUMBER: $v already recorded for $head"; exit 0; }
+          [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::pin-vet: #$PR_NUMBER: no head sha in the verdict"; exit 0; }
+          body=$(jq -r --arg v "$v" --arg h "$head" \
+            '"<!-- pin-vet head=\($h) verdict=\($v) -->\n**pin-vet: \($v | ascii_upcase)** at `\($h)` (kattakath/.github pr-steward.yml)\n\n" + ([.reasons[] | "- " + .] | join("\n"))' <<<"$VERDICT")
+          gh pr comment "$PR_NUMBER" --repo "$GH_REPO" --body "$body"
+
+      # A third-party pin bump is held (and disarmed if armed) until pin-vet says CLEAN for
+      # its current head. From this checkout, so the guard is the one this commit tested.
       - id: pin-guard
         uses: ./actions/pin-guard
         with:
           repo: ${{ matrix.repo }}
           pr-number: ${{ matrix.pr }}
           disarm: ${{ inputs.dry-run && 'false' || 'true' }}
+          vet-bot-id: "325621243"
           token: ${{ steps.app-token.outputs.token }}
+
+      # A VETTED pin merges only at the head it was vetted at. A merge queue binds the entry
+      # to its head (a push drops it); a CLEAN PR on a base with no queue is merged pinned to
+      # its head commit by `land`. Anything else (pending checks, no queue) would arm plain
+      # auto-merge, which a later push does not drop: wait for the next run instead.
+      # Residual: on a queue base, a push to an ARMED vetted PR before it is enqueued keeps
+      # auto-merge on until the next run, whose pin-guard (no vet for the new head) disarms
+      # it. Only an account with write access can push there (GitHub drops auto-merge on
+      # anyone else's push), so the window is the operator's and the bots' own pushes.
+      - id: bound
+        name: Vetted pins merge only at the vetted head
+        if: steps.pin-guard.outputs.vetted == 'true'
+        env:
+          VERDICT: ${{ toJSON(fromJSON(needs.vet.outputs.verdicts || '{}')[format('{0}#{1}', matrix.repo, matrix.pr)]) }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ matrix.repo }}
+          PR_NUMBER: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          vhead=$(jq -r '.head // ""' <<<"$VERDICT")
+          # shellcheck disable=SC2016 # GraphQL variables
+          state=$(gh api graphql -f query='query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){headRefOid mergeStateStatus isMergeQueueEnabled}}}' \
+            -F o="${GH_REPO%%/*}" -F n="${GH_REPO#*/}" -F p="$PR_NUMBER" |
+            jq -r '.data.repository.pullRequest | "\(.headRefOid) \(.mergeStateStatus) \(.isMergeQueueEnabled)"')
+          read -r head mss queue <<<"$state"
+          ok=false
+          if [ -n "$vhead" ] && [ "$head" = "$vhead" ] && { [ "$queue" = true ] || [ "$mss" = CLEAN ]; }; then ok=true; fi
+          echo "pin-vet: #$PR_NUMBER head=$head vetted=${vhead:-none} state=$mss queue=$queue -> ok=$ok"
+          echo "ok=$ok" >>"$GITHUB_OUTPUT"
 
       - id: land
         name: Arm or merge this PR
-        if: steps.pin-guard.outputs.allowed == 'true' && !inputs.dry-run
+        if: >-
+          steps.pin-guard.outputs.allowed == 'true' &&
+          (steps.pin-guard.outputs.vetted != 'true' || steps.bound.outputs.ok == 'true') &&
+          !inputs.dry-run
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ matrix.repo }}
@@ -236,8 +383,8 @@ jobs:
           exit "$failed"
 
   report:
-    needs: plan
-    if: ${{ !inputs.dry-run }}
+    needs: [plan, vet]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !inputs.dry-run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -281,12 +428,20 @@ jobs:
       - name: Keep each repo's steward issue in step
         env:
           REPORT: ${{ needs.plan.outputs.report }}
+          VERDICTS: ${{ needs.vet.outputs.verdicts }}
           TOKEN_kattakath: ${{ steps.issues-kattakath.outputs.token }}
           TOKEN_ismailkattakath: ${{ steps.issues-ismailkattakath.outputs.token }}
           ASSIGNEE_ID: ${{ vars.OPERATOR_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # A pin the vet HOLDS goes in its repo's issue too, with the vet's reasons (stable
+          # per head, so the dedupe holds). A vet that did not run adds nothing.
+          MERGED=$(jq -c --argjson v "${VERDICTS:-null}" '($v // {}) as $v | map(. as $r
+            | ([$v[] | select(.repo == $r.repo and .verdict == "hold")
+                | "- #\(.pr) pin vet HOLD: \(.reasons | join("; "))"]) as $h
+            | if $h == [] then . else
+                .body = ([.body | select(. != "")] + $h | join("\n")) | .state = "problem" end)' <<<"$REPORT")
           failed=0
           while IFS=$'\t' read -r repo state body64; do
             owner=${repo%%/*} var="TOKEN_${owner//-/_}"
@@ -294,11 +449,11 @@ jobs:
             GH_REPO=$repo GH_TOKEN=${!var} TITLE="PR steward: PRs that need a fix" STATE=$state \
               BODY=$body DETAILS="Kept by $RUN_URL (kattakath/.github pr-steward.yml). Fix each red PR on its branch; the steward arms it once green." \
               bash actions/issue-keeper/issue-keeper.sh || { echo "::warning::$repo: could not keep its issue"; failed=1; }
-          done < <(jq -r '.[] | [.repo, .state, (.body | @base64)] | @tsv' <<<"$REPORT")
+          done < <(jq -r '.[] | [.repo, .state, (.body | @base64)] | @tsv' <<<"$MERGED")
           exit "$failed"
 
   alarm:
-    needs: [plan, arm, report]
+    needs: [plan, vet, arm, report]
     if: ${{ !cancelled() && !inputs.dry-run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -311,14 +466,14 @@ jobs:
           persist-credentials: false
       - id: verdict
         env:
-          RESULTS: ${{ needs.plan.result }} ${{ needs.arm.result }} ${{ needs.report.result }}
+          RESULTS: ${{ needs.plan.result }} ${{ needs.vet.result }} ${{ needs.arm.result }} ${{ needs.report.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           state=ok
           for r in $RESULTS; do case "$r" in success | skipped) ;; *) state=problem ;; esac; done
           echo "state=$state" >>"$GITHUB_OUTPUT"
-          echo "body=The PR steward's last run did not finish (plan/arm/report: $RESULTS): $RUN_URL" >>"$GITHUB_OUTPUT"
+          echo "body=The PR steward's last run did not finish (plan/vet/arm/report: $RESULTS): $RUN_URL" >>"$GITHUB_OUTPUT"
       - uses: ./actions/issue-keeper
         with:
           title: PR steward is failing
