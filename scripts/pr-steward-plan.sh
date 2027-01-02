@@ -23,7 +23,9 @@ STUCK_HOURS=${STUCK_HOURS:-6} NOW=${NOW:-$(date +%s)}
 bad() { echo "::error title=pr-steward::$1"; exit 1; }
 
 [[ $STUCK_HOURS =~ ^[0-9]+$ ]] || bad "STUCK_HOURS '$STUCK_HOURS' is not a number"
-for id in $ALLOWED_IDS; do [[ $id =~ ^[0-9]+$ ]] && [ "$id" != 0 ] || bad "ALLOWED_IDS has '$id', not a numeric account id"; done
+for id in $ALLOWED_IDS; do
+  if ! [[ $id =~ ^[0-9]+$ ]] || [ "$id" = 0 ]; then bad "ALLOWED_IDS has '$id', not a numeric account id"; fi
+done
 repos=()
 while IFS= read -r line; do
   line=${line%%#*}

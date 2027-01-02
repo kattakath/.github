@@ -232,7 +232,7 @@ if [ -z "${1:-}" ]; then
     mutant "any owner" plan 'case " $OWNERS " in *" $o "*) ;; *) bad' 'case " $OWNERS " in *) ;; *) bad' "FAIL a fleet list with a unknown owner was accepted"
     mutant "empty fleet ok" plan '[ "${#repos[@]}" -gt 0 ] || bad' 'true || bad' "FAIL an empty fleet list was accepted"
     mutant "dot-dot repo ok" plan '[[ ! $n =~ ^\.+$ ]] || bad' 'true || bad' "FAIL a fleet list with a dot-dot repo was accepted"
-    mutant "zero id ok" plan '&& [ "$id" != 0 ] ||' '||' "FAIL an allowed id of 0"
+    mutant "zero id ok" plan ' || [ "$id" = 0 ]; then' '; then' "FAIL an allowed id of 0"
   }
 fi
 
