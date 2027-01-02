@@ -61,11 +61,13 @@ nl=$'\n'
   check "the version-bump run does not use PLUGIN_LIB_REV and the base output" eq \
     "$("$yq" '.jobs.version-bump.steps[] | select(.name == "Every changed plugin raised its version") | [.run, .env.BASE] | join(" | ")' "$f")" \
     'nix run "github:kattakath/plugin-lib/$PLUGIN_LIB_REV#plugin-checks" -- version-bump --root "$ROOT" "$BASE" | ${{ steps.base.outputs.base }}'
-  check "the three version-bump steps are not skipped on an empty base" eq \
-    "$("$yq" '[.jobs.version-bump.steps[] | select(.if == "steps.base.outputs.base != '"''"'")] | length' "$f")" 3
-  check "the steps are not base, root check, nix, then the check" eq \
+  check "the two version-bump steps are not skipped on an empty base" eq \
+    "$("$yq" '[.jobs.version-bump.steps[] | select(.if == "steps.base.outputs.base != '"''"'")] | length' "$f")" 2
+  # No root check of its own: plugin-lib's version-bump owns the subdirectory --root rule
+  # (its self-test, from 30d307e0), so a second copy here would drift.
+  check "the steps are not base, nix, then the check" eq \
     "$("$yq" '[.jobs.version-bump.steps[1:] [] | (.id // .name // .uses)] | join("|")' "$f" | sed 's/@[^|]*//')" \
-    "base|The root is a repository top level|cachix/install-nix-action|Every changed plugin raised its version"
+    "base|cachix/install-nix-action|Every changed plugin raised its version"
   check "a run block interpolates \${{ }} (inputs go by env)" eq \
     "$("$yq" '[.jobs[].steps[].run // "" | select(test("[$][{][{]"))] | length' "$f")" 0
   check "a checkout persists credentials" eq \
@@ -108,20 +110,6 @@ check "a skip has no notice" grep -qF '::notice::' "$t/log"
 run_base pass "" "push of a new branch (zeros) skips, with a notice" EVENT=push BEFORE="$z" BASE_REF= MG_BASE=
 check "the new-branch skip has no all-zeros notice" grep -qF '::notice::push created the branch' "$t/log"
 
-"$yq" '.jobs.version-bump.steps[] | select(.name == "The root is a repository top level") | .run' "$f" >"$t/root.sh"
-check "no root-check block" test -s "$t/root.sh"
-g="$t/repo"
-mkdir -p "$g/sub"
-git -C "$g" init -q
-run_root() { # run_root <want pass|fail> <name> <ROOT>
-  local got=fail
-  if (cd "$g" && env -i PATH="$PATH" HOME="$t" ROOT="$3" bash "$t/root.sh" >"$t/log" 2>&1); then got=pass; fi
-  if [ "$got" = "$1" ]; then ok; else bad "$2: want $1, got $got"; sed 's/^/  | /' "$t/log"; fi
-}
-run_root pass "root . (the top level)" .
-run_root fail "root sub (a subdirectory)" sub
-run_root fail "root outside any repository" /
-
 run_cli() { # run_cli <want pass|fail> <name> <version>
   local got=fail
   if env -i PATH="$PATH" GITHUB_OUTPUT="$t/out" CLAUDE_CLI_VERSION="$3" bash "$t/cli.sh" >/dev/null 2>&1; then got=pass; fi
@@ -150,8 +138,9 @@ if [ -z "${PLUGIN_CI_MUTANT:-}" ]; then
   }
   # shellcheck disable=SC2016 # literal workflow text, not shell
   {
-    mutant "cli pin set to latest" 'CLAUDE_CLI_VERSION: 2.1.332' 'CLAUDE_CLI_VERSION: latest' 'FAIL CLAUDE_CLI_VERSION is not a pinned X.Y.Z'
-    mutant "plugin-lib rev set to main" 'PLUGIN_LIB_REV: 183f335b1819bed325d80366eee57ae562ee4a28' 'PLUGIN_LIB_REV: main' 'FAIL PLUGIN_LIB_REV is not a full SHA'
+    # The pin mutants never name a pin value, so a pin bump needs no edit here.
+    mutant "cli pin set to latest" 'CLAUDE_CLI_VERSION: ' 'CLAUDE_CLI_VERSION: latest # ' 'FAIL CLAUDE_CLI_VERSION is not a pinned X.Y.Z'
+    mutant "plugin-lib rev set to main" 'PLUGIN_LIB_REV: ' 'PLUGIN_LIB_REV: main # ' 'FAIL PLUGIN_LIB_REV is not a full SHA'
     mutant "cli pin check dropped" '[[ "$CLAUDE_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||' 'true ||' 'FAIL cli pin latest'
     mutant "zeros not skipped" 'if [[ "$BEFORE" =~ ^0+$ ]]; then' 'if false; then' 'FAIL push of a new branch (zeros) skips'
     mutant "push compared with the PR base" 'base="$BEFORE"' 'base="origin/$BASE_REF"' 'FAIL push compares with event.before'
@@ -159,12 +148,12 @@ if [ -z "${PLUGIN_CI_MUTANT:-}" ]; then
     mutant "missing base_ref accepted" 'if [ -n "$base" ] && [ "$base" = "origin/" ]; then' 'if false; then' 'FAIL pull_request without a base_ref fails'
     mutant "missing merge_group base accepted" 'if [ "$EVENT" = merge_group ] && ! [[' 'if false && ! [[' 'FAIL merge_group without a base_sha fails'
     mutant "a CLI-version input added" '=      root:' "      claude-cli-version:${nl}        type: string${nl}      root:" 'FAIL the inputs are not exactly root and marketplace-path'
-    mutant "the pin copied inline" 'claude-cli-version: ${{ steps.cli.outputs.version }}' 'claude-cli-version: 2.1.332' 'FAIL the CLI version appears more than once'
+    mutant "the pin copied inline" 'claude-cli-version: ${{ steps.cli.outputs.version }}' "claude-cli-version: $cli" 'FAIL the CLI version appears more than once'
     mutant "workflow permissions widened" '=  contents: read' '  contents: write' 'FAIL workflow permissions are not contents: read'
     mutant "job permissions widened" '=    permissions:' "    permissions:${nl}      pull-requests: write" 'job permissions are not contents: read'
     mutant "a checkout persists credentials" '=          persist-credentials: false' '          persist-credentials: true' 'FAIL a checkout persists credentials'
-    mutant "subdirectory root accepted" 'if [ -n "$prefix" ]; then' 'if false; then' 'FAIL root sub (a subdirectory)'
-    mutant "version-bump step runs on an empty base" '=        if: steps.base.outputs.base != '"''"'' '        if: always()' 'FAIL the three version-bump steps are not skipped'
+    mutant "version-bump step runs on an empty base" '=        if: steps.base.outputs.base != '"''"'' '        if: always()' 'FAIL the two version-bump steps are not skipped'
+    mutant "a root check of its own re-added" '=      - if: steps.base.outputs.base != '"''"'' "      - name: root check${nl}        run: 'true'${nl}      - if: steps.base.outputs.base != ''" 'FAIL the steps are not base, nix, then the check'
   }
 fi
 
