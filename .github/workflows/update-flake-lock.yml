@@ -133,8 +133,10 @@ on:
         description: >-
           Optional shell command run on the bump PR's head branch after the bump and before
           `land`. If it changes the tree, the change is committed as the CI App and pushed
-          with its token. It must leave that branch checked out and its change uncommitted
-          (the push step refuses another branch). Empty (the default): skipped.
+          with its token. It runs in a job without the App token; its change travels to the
+          pushing job as a patch. It must leave that branch checked out and its change
+          uncommitted, and the gzip+base64 patch must fit 100000 chars, or the run fails.
+          Gitignored files do not travel. Empty (the default): skipped.
         type: string
         required: false
         default: ""
@@ -272,9 +274,11 @@ jobs:
   # github.token (to fetch the branch, and in nix.conf). Its result leaves as DATA: a
   # gzip+base64 patch in a job output, which `finish` applies with `git apply` (it refuses
   # paths under .git/ and writes through a symlink). Not an artifact: upload-artifact would
-  # run a Node step here holding ACTIONS_RUNTIME_TOKEN, a cache/artifact write credential a
-  # lingering process could read. ASSUMPTION: an ephemeral (hosted) runner; a self-hosted
-  # runs-on that reuses a machine between jobs loses this boundary.
+  # hand ACTIONS_RUNTIME_TOKEN to a Node step's environment here. STILL OPEN: that token
+  # (cache/artifact write for this run) sits in Runner.Worker's memory in every job, and the
+  # command has sudo, so a command can still write this run's cache, as it could before.
+  # ASSUMPTION: an ephemeral (hosted) runner; a self-hosted runs-on that reuses a machine
+  # between jobs loses this boundary.
   pre-land:
     needs: lockfile
     if: inputs.pre-land-run != '' && needs.lockfile.outputs.pr-number != ''
@@ -339,7 +343,8 @@ jobs:
           echo "patch=$patch" >>"$GITHUB_OUTPUT"
 
   # Pushes the command's change (when there is one), arms the PR, and pings the heartbeat.
-  # It runs no code from the repo: a fresh checkout, then `git apply` of the patch as data.
+  # It runs no code from the repo or the patch: a fresh fetch, then `git apply` of the patch
+  # as data, with git reading no system or global config (the push step says why).
   # `!cancelled()`, not the default success(): a skipped pre-land job (no pre-land-run, or
   # no PR) would otherwise skip this job too, and `land` with it.
   finish:
@@ -376,6 +381,12 @@ jobs:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           set -euo pipefail
+          # NO system or global git config: the image's system config defines the git-lfs
+          # filter, so a patched .gitattributes (filter=lfs) would have `git apply` run
+          # git-lfs with GH_TOKEN in env, and git-lfs installs hooks the token-bearing push
+          # then runs. With neither file read, no filter driver or hook path exists, so git
+          # runs nothing the patch names.
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           # Per command, never persisted: the header lives only in this process's argv.
           b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           echo "::add-mask::$b64"

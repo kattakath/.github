@@ -28,7 +28,8 @@ check() { # check <name> <command...>: pass when the command succeeds
 eq() { [ "$1" = "$2" ] || { echo "  got: $1" >&2; return 1; }; }
 y() { "$yq" "$1" "$wf"; }
 ok_pre="contains(fromJSON('[\"success\",\"skipped\"]'), needs.pre-land.result)"
-secret_re='steps\\.app-token|secrets\\.|app-private-key'
+# `secrets` bare, not `secrets.`: toJSON(secrets) and secrets[...] read them too.
+secret_re='steps\\.app-token|secrets|app-private-key'
 
 # ---- Part 1: shape ---------------------------------------------------------------------
 # shellcheck disable=SC2016 # yq expressions and ${{ }} literals, not shell
@@ -84,6 +85,11 @@ secret_re='steps\\.app-token|secrets\\.|app-private-key'
     '${{ needs.lockfile.result }} ${{ needs.pre-land.result }}'
 
   # Across the file.
+  check "the workflow's permissions are not contents: read only" eq "$(y '.permissions | to_entries | map(.key + "=" + .value) | join(" ")')" "contents=read"
+  check "lockfile or finish sets its own permissions" eq "$(y '[.jobs.lockfile.permissions, .jobs.finish.permissions] | map(select(. != null)) | length')" 0
+  check "the push forces" eq "$(y '.jobs.finish.steps[] | select(.id == "pre-land-push") | .run | test("--force|push [^\n]*-f |[^a-z]\\+HEAD:")')" false
+  check "the heartbeat is not gated on schedule, a slug and !cancelled()" eq \
+    "$(y '.jobs.finish.steps[] | select(.name == "Heartbeat ping") | .if')" "github.event_name == 'schedule' && inputs.heartbeat-slug != '' && !cancelled()"
   check "the set of steps that hold the App token or a secret changed" eq \
     "$(y "[.jobs | to_entries[] | .key as \$j | .value.steps[] | select([.. | select(tag == \"!!str\") | select(test(\"$secret_re\"))] | length > 0) | \$j + \":\" + (.id // .name // (.uses | sub(\"@.*\"; \"\")))] | join(\" \")")" \
     "lockfile:Fail closed on a missing App key lockfile:app-token lockfile:actions/checkout lockfile:update finish:Fail closed on a missing App key finish:app-token finish:pre-land-push finish:land finish:Heartbeat ping"
@@ -218,6 +224,25 @@ ping() { # ping <job> <lockfile> <pre-land>: prints the pinged URL
 check "a clean run with pre-land skipped pinged /fail" eq "$(ping success success skipped)" "https://hc-ping.com/k/s"
 check "a failed lockfile job did not ping /fail" eq "$(ping success failure skipped)" "https://hc-ping.com/k/s/fail"
 check "a failed pre-land job did not ping /fail" eq "$(ping success success failure)" "https://hc-ping.com/k/s/fail"
+check "a failed finish job did not ping /fail" eq "$(ping failure success skipped)" "https://hc-ping.com/k/s/fail"
+
+# F1 of the v1.9.0 review: the image's SYSTEM git config defines the git-lfs filter, so a
+# patched .gitattributes made `git apply` run a filter driver (and git-lfs installs hooks the
+# push runs) with GH_TOKEN in env. Stand-in: a system AND a global config that define a
+# filter `x` and a hooksPath; the patch adds `* filter=x`. Nothing may run.
+fresh
+mkdir -p "$t/evilhooks"
+printf '#!/bin/sh\ntouch %s/hook-ran\n' "$t" >"$t/evilhooks/pre-push"
+chmod +x "$t/evilhooks/pre-push"
+printf '[filter "x"]\n\tclean = sh -c "env > %s/filter-env; cat"\n\tsmudge = cat\n[core]\n\thooksPath = %s/evilhooks\n' "$t" "$t" >"$t/evilconf"
+(cd "$t/seed" && echo '* filter=x' >.gitattributes && echo data >f.txt && git add -A && git diff --cached --binary && git reset -q --hard) |
+  gzip -9n | base64 | tr -d '\n' >"$t/attr"
+(cd "$t/fin" && env -u GIT_CONFIG_NOSYSTEM GIT_CONFIG_SYSTEM="$t/evilconf" GIT_CONFIG_GLOBAL="$t/evilconf" \
+  PATH="$t/bin:$PATH" RUNNER_TEMP="$t/rt" GH_TOKEN=tok-app REPO=o/r BRANCH=$B BASE="$before" \
+  PATCH_B64="$(cat "$t/attr")" PRE_LAND_COMMIT_MSG=m APP_SLUG=ci-bot bash -e "$t/pre-land-push.sh") >"$t/out" 2>&1
+check "the .gitattributes patch was not pushed" test $? -eq 0
+check "a filter driver from the system/global config ran" test ! -e "$t/filter-env"
+check "a hook from the system/global config ran" test ! -e "$t/hook-ran"
 
 # ---- Part 3: mutants ---------------------------------------------------------------------
 if [ -z "${1:-}" ]; then
@@ -263,6 +288,14 @@ if [ -z "${1:-}" ]; then
     mutant "diff: no-change check" 'if git diff --cached --quiet; then' 'if false; then' 'FAIL the command changes nothing'
     mutant "push: no base check" '[ "$(git rev-parse HEAD)" = "$BASE" ] ||' 'true ||' 'FAIL the branch moved before the push'
     mutant "push: bot identity not exported" 'export GIT_AUTHOR_NAME="${APP_SLUG}[bot]"' ': GIT_AUTHOR_NAME="${APP_SLUG}[bot]"' "FAIL the commit is not by the App's bot"
+    ymutant "pre-land reads toJSON(secrets)" '(.jobs.pre-land.steps[] | select(.id == "run") | .run) = "echo ${{ toJSON(secrets) }}"' "FAIL pre-land reads a token of the App's or a secret"
+    ymutant "workflow permissions widened" '.permissions.contents = "write"' "FAIL the workflow's permissions are not contents: read only"
+    ymutant "finish sets its own permissions" '.jobs.finish.permissions.contents = "write"' 'FAIL lockfile or finish sets its own permissions'
+    mutant "push forced" 'git "${auth[@]}" push -q "https://github.com/$REPO"' 'git "${auth[@]}" push --force -q "https://github.com/$REPO"' 'FAIL the push forces'
+    ymutant "heartbeat on cancel" '(.jobs.finish.steps[] | select(.name == "Heartbeat ping") | .if) = "github.event_name == '"'schedule'"' && inputs.heartbeat-slug != '"''"'"' 'FAIL the heartbeat is not gated'
+    mutant "heartbeat ignores finish" 'for r in "$JOB_STATUS" "$LOCKFILE" "$PRE_LAND"; do' 'for r in "$LOCKFILE" "$PRE_LAND"; do' 'FAIL a failed finish job did not ping /fail'
+    mutant "push reads the system git config" 'export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null' 'export GIT_CONFIG_GLOBAL=/dev/null' 'FAIL a filter driver from the system/global config ran'
+    mutant "push reads the global git config" 'export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null' 'export GIT_CONFIG_NOSYSTEM=1' 'FAIL a filter driver from the system/global config ran'
     mutant "heartbeat reads finish only" 'for r in "$JOB_STATUS" "$LOCKFILE" "$PRE_LAND"; do' 'for r in "$JOB_STATUS"; do' 'FAIL a failed lockfile job did not ping /fail'
   }
 fi
