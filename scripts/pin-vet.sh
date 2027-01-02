@@ -106,7 +106,7 @@ while read -r u; do
   touched=1
   repo2=$(cut -d/ -f1-2 <<<"$path")
   [[ $ref =~ ^[0-9a-f]{40}$ ]] || { hold "action $path is not pinned to a full sha"; continue; }
-  old=$(grep -E "^${path//./\\.}@[0-9a-f]{40}$" <<<"$removed" | head -1 || true)
+  old=$(grep -E "^${path//./\\.}@[0-9a-f]{40}$" <<<"$removed" | sed -n 1p || true)
   [ -n "$old" ] || { hold "action $path is new (no earlier pin to compare)"; continue; }
   agent+=("action $path|$repo2|${old##*@}|$ref")
 done <<<"$added"
@@ -237,7 +237,7 @@ Otherwise answer CLEAN. Reply with the JSON schema only."
   # fallback to the free-text `.result`, whose words an injected agent controls.
   v=$(jq -r --arg c "$cats" '.structured_output | select(type == "object")
       | select((.verdict == "CLEAN" or .verdict == "HOLD") and (.category | type == "string") and (.category as $k | $c | split(" ") | index($k)))
-      | "\(.verdict) \(.category)"' <<<"$out" 2>/dev/null | head -1 || true)
+      | "\(.verdict) \(.category)"' <<<"$out" 2>/dev/null | sed -n 1p || true)
   case "$v" in
     "CLEAN none") ;;
     "HOLD "*) hold "$what: the agent says HOLD (${v#HOLD })" ;;
