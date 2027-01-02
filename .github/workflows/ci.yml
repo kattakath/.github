@@ -136,9 +136,6 @@ jobs:
       # pr-steward.yml + scripts/pr-steward-plan.sh: who is armed (never a fork), tokens for
       # named repos only, a dry run writes nothing, red and stuck PRs reported, vs a stub gh.
       - run: bash tests/pr-steward-cases.sh
-      # scripts/pin-vet.sh: every mechanical rule (same source, fast-forward, the FlakeHub
-      # map, CI green), the agent's fixed-schema answer, cached verdicts, vs stubs.
-      - run: bash tests/pin-vet-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper
@@ -155,13 +152,27 @@ jobs:
     with:
       all-systems-eval: true
 
+  # scripts/pin-vet.sh: every mechanical rule (same source, fast-forward, the FlakeHub map,
+  # CI green), the agent's fixed-schema answer, cached verdicts, vs stubs. Its own job: its
+  # ~35 mutants each rerun the suite (about 5 minutes), past issue-keeper-cases' limit.
+  pin-vet-cases:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tests/pin-vet-cases.sh
+
   # The shared gitleaks reusable, called by local path so its own CI tests it.
   gitleaks:
     uses: ./.github/workflows/gitleaks.yml
 
   gate:
     if: ${{ !cancelled() }}
-    needs: [lint, gate-cases, issue-keeper-cases, flake-check, gitleaks]
+    needs: [lint, gate-cases, issue-keeper-cases, pin-vet-cases, flake-check, gitleaks]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -175,4 +186,4 @@ jobs:
         uses: ./actions/gate
         with:
           needs: ${{ toJSON(needs) }}
-          expect: '{"lint": true, "gate-cases": true, "issue-keeper-cases": true, "flake-check": true, "gitleaks": true}'
+          expect: '{"lint": true, "gate-cases": true, "issue-keeper-cases": true, "pin-vet-cases": true, "flake-check": true, "gitleaks": true}'
