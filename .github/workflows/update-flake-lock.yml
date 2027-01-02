@@ -145,7 +145,10 @@ on:
         description: >-
           Branch to check out and base the bump on, at its current head; the PR targets it.
           Empty (the default): the caller's trigger commit, exactly as before. A branch, not
-          a sha: create-pull-request refuses a detached checkout without a base.
+          a sha: create-pull-request refuses a detached checkout without a base. Not the same
+          name as `branch` (create-pull-request needs base and head to differ). Pass a trusted
+          branch (e.g. github.ref_name), never dispatch-payload text: with pre-land-run set,
+          the checked-out code's command runs on the bump branch.
         type: string
         required: false
         default: ""

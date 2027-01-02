@@ -41,7 +41,7 @@ check() { # check <name> <command...>: pass when the command succeeds
   check "the update step sets a base (it must follow the checked-out branch)" eq \
     "$("$yq" '.jobs.lockfile.steps[] | select(.id == "update") | .with.base // "none"' "$wf")" none
   check "a step other than checkout and ref-check reads inputs.ref" eq \
-    "$("$yq" '[.jobs.lockfile.steps[] | select(.id != "ref-check" and ((.uses // "") | test("^actions/checkout@") | not)) | .. | select(tag == "!!str") | select(test("inputs\.ref\b"))] | length' "$wf")" 0
+    "$("$yq" '[.jobs.lockfile.steps[] | select(.id != "ref-check" and ((.uses // "") | test("^actions/checkout@") | not)) | .. | select(tag == "!!str") | select(test("inputs\\.ref\\b"))] | length' "$wf")" 0
   check "the caller example does not show ref" grep -qE '^#         # ref: main' "$wf"
 }
 
@@ -76,6 +76,7 @@ if [ -z "${1:-}" ]; then
   }
   ymutant() { # ymutant <what> <yq edit> <FAIL text it must produce>
     "$yq" "$2" "$wf" >"$t/m.yml"
+    if [ "$("$yq" -o=json '.' "$t/m.yml")" = "$("$yq" -o=json '.' "$wf")" ]; then bad "mutation ($1): the yq edit changed nothing"; return; fi
     if bash "$0" "$t/m.yml" 2>/dev/null | grep -qF -- "$3"; then ok; else bad "mutation ($1): the mutant passed"; fi
   }
   # shellcheck disable=SC2016 # literal workflow text, not shell
@@ -84,6 +85,12 @@ if [ -z "${1:-}" ]; then
     mutant "checkout ignores ref" '          ref: ${{ inputs.ref }}' '          ref: ""' 'FAIL the checkout does not pass inputs.ref'
     ymutant "ref defaults to main" '.on.workflow_call.inputs.ref.default = "main"' 'FAIL ref default is not empty'
     ymutant "the update step given a base" '(.jobs.lockfile.steps[] | select(.id == "update") | .with.base) = "main"' 'FAIL the update step sets a base'
+    ymutant "ref-check moved after the bump" '.jobs.lockfile.steps |= ([.[] | select(.id != "ref-check")] + [.[] | select(.id == "ref-check")])' 'FAIL ref-check does not come right after the checkout'
+    ymutant "another step reads inputs.ref" '(.jobs.lockfile.steps[] | select(.id == "updatable-inputs") | .env.SNEAK) = "${{ inputs.ref }}"' 'FAIL a step other than checkout and ref-check reads inputs.ref'
+    ymutant "a second checkout" '.jobs.lockfile.steps += [{"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"}]' 'FAIL there is not exactly one checkout'
+    ymutant "ref made required" '.on.workflow_call.inputs.ref.required = true' 'FAIL ref is required'
+    ymutant "ref made a boolean" '.on.workflow_call.inputs.ref.type = "boolean"' 'FAIL ref is not a string'
+    mutant "caller example line dropped" '#         # ref: main' '#         #' 'FAIL the caller example does not show ref'
     mutant "ref-check always runs" "if: inputs.ref != ''" 'if: always()' 'FAIL ref-check is not gated on a set ref'
   }
 fi
