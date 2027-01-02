@@ -191,12 +191,12 @@ jobs:
       - name: Install the Claude CLI
         env:
           CLAUDE_CLI_VERSION: 2.1.332
-        run: |
+        # An exact version: npm never lets a published version be replaced, and checks its
+        # registry integrity hash. plugin-ci.yml pins the same version.
+        run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
           [[ "$CLAUDE_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::CLAUDE_CLI_VERSION is not X.Y.Z"; exit 1; }
-          # An exact version: npm never lets a published version be replaced, and checks its
-          # registry integrity hash. plugin-ci.yml pins the same version.
-          npm install -g --no-fund --no-audit "@anthropic-ai/claude-code@$CLAUDE_CLI_VERSION" >/dev/null # zizmor: ignore[adhoc-packages]
+          npm install -g --no-fund --no-audit "@anthropic-ai/claude-code@$CLAUDE_CLI_VERSION" >/dev/null
           claude --version
 
       - id: vet
