@@ -7,8 +7,9 @@
 set -u
 cat >/tmp/memscan.py <<'EOF'
 import os, re, sys
-marker = b"PRIVATE KEY-----"
-hits = 0
+# .NET holds strings as UTF-16LE; count both encodings.
+markers = [b"PRIVATE KEY-----", "PRIVATE KEY-----".encode("utf-16-le")]
+hits = [0, 0]
 for pid in os.listdir("/proc"):
     if not pid.isdigit():
         continue
@@ -26,12 +27,19 @@ for pid in os.listdir("/proc"):
             start, end = int(m.group(1), 16), int(m.group(2), 16)
             try:
                 mem.seek(start)
-                hits += mem.read(end - start).count(marker)
+                chunk = mem.read(end - start)
+                for i, mk in enumerate(markers):
+                    hits[i] += chunk.count(mk)
             except (OSError, ValueError, OverflowError):
                 pass
-print(f"probe: private-key markers in Runner.Worker memory: {hits}")
+print(f"probe: private-key markers in Runner.Worker memory: ascii={hits[0]} utf16={hits[1]}")
 EOF
 sudo python3 -I /tmp/memscan.py
+# Take git-lfs out of THIS VM, so the patch carries raw bytes plus .gitattributes, as a
+# hostile command's patch would; then only the pushing job's git could make a pointer.
+sudo git lfs uninstall --system >/dev/null 2>&1 || true
+git lfs uninstall >/dev/null 2>&1 || true
+echo "probe: lfs filter in this VM after uninstall: $(git config --get filter.lfs.clean || echo none)"
 echo 'lfs-probe.bin filter=lfs diff=lfs merge=lfs -text' >>.gitattributes
 printf 'raw-bytes-not-a-pointer\n' >lfs-probe.bin
 echo "probe: lfs file planted"
