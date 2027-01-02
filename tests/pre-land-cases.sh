@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# update-flake-lock.yml's optional `pre-land` step: what a caller that sets nothing gets, and
-# what the step's own script does, plus mutation checks. No token, no network.
+# update-flake-lock.yml's optional pre-land steps (pre-land-fetch, pre-land, pre-land-push):
+# what a caller that sets nothing gets, where the App token may and may not go, and what the
+# steps' scripts do, plus mutation checks. No token, no network.
 #
-# Part 1 reads the workflow with yq: the new inputs default to the old behaviour (runner
-# ubuntu-24.04, no command), the step is gated on pre-land-run != '', and it sits between
-# `update` and `land`. Part 2 runs the step's `run:` block, extracted with yq, in a clone of
-# a local bare repo whose bump branch plays the PR's head; a stub gh answers `pr view` (the
-# head branch name) and `api users/<slug>[bot]` (the bot's id).
-# Usage: tests/pre-land-cases.sh [block-file]   (env YQ: a yq v4 binary, default `yq`)
+# Part 1 reads the workflow with yq: the inputs default to the old behaviour (runner
+# ubuntu-24.04, no command), the three steps are gated on pre-land-run and sit between
+# `update` and `land`, the command's step has NO App token in its env, nix.conf gets no App
+# token, and the checkout does not persist credentials. Part 2 runs the three steps' `run:`
+# blocks, extracted with yq, in order, in a clone of a local bare repo whose bump branch plays
+# the PR's head; a stub gh answers `pr view` (the head branch) and `api users/<slug>[bot]`.
+# Usage: tests/pre-land-cases.sh [workflow-file]   (env YQ: a yq v4 binary, default `yq`)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-wf="$here/../.github/workflows/update-flake-lock.yml"
+wf=${1:-$here/../.github/workflows/update-flake-lock.yml}
 yq=${YQ:-yq}
 t=$(mktemp -d)
 pass=0 fail=0
@@ -25,33 +27,43 @@ check() { # check <name> <command...>: pass when the command succeeds
   if "$@"; then ok; else bad "$name"; fi
 }
 eq() { [ "$1" = "$2" ] || { echo "  got: $1" >&2; return 1; }; }
+gate="inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''"
 
-# ---- Part 1: a caller that sets none of the new inputs gets today's job ---------------
-if [ -z "${1:-}" ]; then
-  # shellcheck disable=SC2016 # yq expressions, not shell
-  {
-    check "runs-on default is not ubuntu-24.04" eq "$("$yq" '.on.workflow_call.inputs.runs-on.default' "$wf")" ubuntu-24.04
-    check "the job does not read inputs.runs-on" eq "$("$yq" '.jobs.lockfile.runs-on' "$wf")" '${{ inputs.runs-on }}'
-    check "pre-land-run default is not empty" eq "$("$yq" '.on.workflow_call.inputs.pre-land-run.default' "$wf")" ""
-    check "pre-land-run is required" eq "$("$yq" '.on.workflow_call.inputs.pre-land-run.required' "$wf")" false
-    check "pre-land-commit-msg is required" eq "$("$yq" '.on.workflow_call.inputs.pre-land-commit-msg.required' "$wf")" false
-    check "the pre-land step is not gated on pre-land-run" eq \
-      "$("$yq" '.jobs.lockfile.steps[] | select(.id == "pre-land") | .if' "$wf")" \
-      "inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''"
-    check "the pre-land step is not right between update and land" eq \
-      "$("$yq" '[.jobs.lockfile.steps[].id | select(. != null)] | join(" ")' "$wf")" \
-      "app-token ref-check updatable-inputs update pre-land land"
-    check "a step other than pre-land reads a new input" eq \
-      "$("$yq" '[.jobs.lockfile.steps[] | select(.id != "pre-land") | .. | select(tag == "!!str") | select(test("inputs\.(pre-land|runs-on)"))] | length' "$wf")" 0
-  }
-  "$yq" '.jobs.lockfile.steps[] | select(.id == "pre-land") | .run' "$wf" >"$t/pre-land.sh"
-  block="$t/pre-land.sh"
-  check "no pre-land block in update-flake-lock.yml" test -s "$block"
-else
-  block=$1
-fi
+# ---- Part 1: shape ---------------------------------------------------------------------
+# shellcheck disable=SC2016 # yq expressions and ${{ }} literals, not shell
+{
+  check "runs-on default is not ubuntu-24.04" eq "$("$yq" '.on.workflow_call.inputs.runs-on.default' "$wf")" ubuntu-24.04
+  check "the job does not read inputs.runs-on" eq "$("$yq" '.jobs.lockfile.runs-on' "$wf")" '${{ inputs.runs-on }}'
+  check "pre-land-run default is not empty" eq "$("$yq" '.on.workflow_call.inputs.pre-land-run.default' "$wf")" ""
+  check "pre-land-run is required" eq "$("$yq" '.on.workflow_call.inputs.pre-land-run.required' "$wf")" false
+  check "pre-land-commit-msg is required" eq "$("$yq" '.on.workflow_call.inputs.pre-land-commit-msg.required' "$wf")" false
+  for s in pre-land-fetch pre-land pre-land-push; do
+    check "the $s step is not gated on pre-land-run" eq \
+      "$("$yq" ".jobs.lockfile.steps[] | select(.id == \"$s\") | .if" "$wf")" "$gate"
+  done
+  check "the pre-land steps are not right between update and land" eq \
+    "$("$yq" '[.jobs.lockfile.steps[].id | select(. != null)] | join(" ")' "$wf")" \
+    "app-token ref-check updatable-inputs update pre-land-fetch pre-land pre-land-push land"
+  check "a step other than the pre-land ones reads a new input" eq \
+    "$("$yq" '[.jobs.lockfile.steps[] | select((.id // "") | test("^pre-land") | not) | .. | select(tag == "!!str") | select(test("inputs\\.(pre-land|runs-on)"))] | length' "$wf")" 0
+  # The token boundary: the caller's command runs in a step whose env holds the command only.
+  check "the command's step env is not exactly PRE_LAND_RUN" eq \
+    "$("$yq" '.jobs.lockfile.steps[] | select(.id == "pre-land") | .env | keys | join(" ")' "$wf")" PRE_LAND_RUN
+  check "the command's step reads a token or secret" eq \
+    "$("$yq" '[.jobs.lockfile.steps[] | select(.id == "pre-land") | .. | select(tag == "!!str") | select(test("steps\\.app-token|secrets\\.|github\\.token|GH_TOKEN|GITHUB_TOKEN"))] | length' "$wf")" 0
+  check "nix.conf gets the App token" eq \
+    "$("$yq" '[.jobs.lockfile.steps[] | select((.uses // "") | test("^cachix/install-nix-action@")) | .. | select(tag == "!!str") | select(test("app-token|access-tokens|github_access_token"))] | length' "$wf")" 0
+  check "install-nix-action is gone (the nix.conf check would be vacuous)" eq \
+    "$("$yq" '[.jobs.lockfile.steps[] | select((.uses // "") | test("^cachix/install-nix-action@"))] | length' "$wf")" 1
+  check "the checkout persists credentials" eq \
+    "$("$yq" '.jobs.lockfile.steps[] | select((.uses // "") | test("^actions/checkout@")) | .with.persist-credentials' "$wf")" false
+}
+for s in pre-land-fetch pre-land pre-land-push; do
+  "$yq" ".jobs.lockfile.steps[] | select(.id == \"$s\") | .run" "$wf" >"$t/$s.sh"
+  check "no $s block in the workflow" test -s "$t/$s.sh"
+done
 
-# ---- Part 2: the step's script --------------------------------------------------------
+# ---- Part 2: the steps' scripts, run in order --------------------------------------------
 mkdir -p "$t/bin"
 cat >"$t/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -78,14 +90,22 @@ fresh() {
     git push -q origin update_flake_lock_action && git checkout -q main)
   before=$(git -C "$t/origin.git" rev-parse update_flake_lock_action)
 }
-# run <name> <want-exit> <command>
+# run <name> <want-exit> <command>: the three steps as the runner runs them, each with only
+# the env its `env:` declares, stopping at the first failure (a failed step skips the rest).
 run() {
   local name=$1 want=$2 got
   fresh
   : >"$t/log"
-  (cd "$t/job" && LOG="$t/log" PATH="$t/bin:$PATH" GH_TOKEN=tok-not-real GH_REPO=o/r PR_NUMBER=7 \
-    APP_SLUG=ci-bot PRE_LAND_RUN="$3" PRE_LAND_COMMIT_MSG="pkgs: follow the bump" \
-    bash "$block") >"$t/out" 2>&1
+  : >"$t/gho"
+  (
+    cd "$t/job" || exit 99
+    LOG="$t/log" PATH="$t/bin:$PATH" GITHUB_OUTPUT="$t/gho" GH_TOKEN=tok-not-real GH_REPO=o/r PR_NUMBER=7 \
+      bash -e "$t/pre-land-fetch.sh" || exit
+    PRE_LAND_RUN="$3" bash -e "$t/pre-land.sh" || exit
+    LOG="$t/log" PATH="$t/bin:$PATH" GH_TOKEN=tok-not-real GH_REPO=o/r APP_SLUG=ci-bot \
+      BRANCH="$(sed -n 's/^branch=//p' "$t/gho")" PRE_LAND_COMMIT_MSG="pkgs: follow the bump" \
+      bash -e "$t/pre-land-push.sh"
+  ) >"$t/out" 2>&1
   got=$?
   after=$(git -C "$t/origin.git" rev-parse update_flake_lock_action)
   if [ "$got" = "$want" ]; then ok; else
@@ -115,25 +135,37 @@ check "an unchanged tree did not say so" grep -q 'no change, nothing pushed' "$t
 run "the command fails" 1 'echo half > sdk.pin; exit 1'
 check "a failed command still pushed" same
 
-# The caller's command never sees the App token.
-# shellcheck disable=SC2016 # the command is expanded by the step, not here
-run "the command reads GH_TOKEN" 0 '[ -z "${GH_TOKEN:-}" ] || { echo leaked > leak; exit 9; }'
-check "the token reached the command" same
+# A command that switches branch must not get some other commit pushed to the PR.
+# (a new branch off the PR's head: without the check, its push would fast-forward and land)
+run "the command leaves the PR's branch" 1 'git checkout -q -b other; echo x > sdk.pin'
+check "a command off the PR's branch still pushed" same
 
-# Mutation checks: each guard, removed, MUST fail its case, or the case proves nothing.
-mutant() { # mutant <what> <sed expression> <FAIL line it must produce>
-  sed "$2" "$block" >"$t/mutant.sh"
-  if cmp -s "$block" "$t/mutant.sh"; then bad "mutation ($1): the text was not found"
-  elif PRE_LAND_MUTANT=1 bash "$0" "$t/mutant.sh" | grep -qF -- "$3"; then ok
-  else bad "mutation ($1): the mutant passed the case meant to catch it"; fi
-}
-if [ -z "${PRE_LAND_MUTANT:-}" ]; then
-  # shellcheck disable=SC2016 # sed expressions over script text
+# ---- Part 3: mutants ---------------------------------------------------------------------
+if [ -z "${1:-}" ]; then
+  # mutant <what> <literal text in the workflow> <replacement> <FAIL text it must produce>
+  mutant() {
+    OLD=$2 NEW=$3 awk '{ i = index($0, ENVIRON["OLD"]); if (i) { $0 = substr($0, 1, i - 1) ENVIRON["NEW"] substr($0, i + length(ENVIRON["OLD"])); hit = 1 } print } END { exit !hit }' \
+      "$wf" >"$t/m.yml" || { bad "mutation ($1): text not found"; return; }
+    if bash "$0" "$t/m.yml" 2>/dev/null | grep -qF -- "$4"; then ok; else bad "mutation ($1): the mutant passed"; fi
+  }
+  ymutant() { # ymutant <what> <yq edit> <FAIL text it must produce>
+    "$yq" "$2" "$wf" >"$t/m.yml"
+    if [ "$("$yq" -o=json '.' "$t/m.yml")" = "$("$yq" -o=json '.' "$wf")" ]; then bad "mutation ($1): the yq edit changed nothing"; return; fi
+    if bash "$0" "$t/m.yml" 2>/dev/null | grep -qF -- "$3"; then ok; else bad "mutation ($1): the mutant passed"; fi
+  }
+  # shellcheck disable=SC2016 # literal workflow text and yq, not shell
   {
-    mutant "the command sees the token" 's/env -u GH_TOKEN //' 'FAIL the command reads GH_TOKEN'
-    mutant "no fetch of the PR branch" 's/git checkout -q -B "$branch" FETCH_HEAD/:/' "FAIL the command changes the tree"
-    mutant "bot identity via -c user.* (env wins)" 's/^git commit -q -m/git -c user.name=x commit -q -m/; s/^export GIT_AUTHOR_NAME=.*$/:/' 'FAIL the commit is not by the App'"'"'s bot'
-    mutant "no change check" 's/if \[ -z "$(git status --porcelain)" \]/if false/' 'FAIL the command changes nothing'
+    ymutant "the command's step gets the token" '(.jobs.lockfile.steps[] | select(.id == "pre-land") | .env.GH_TOKEN) = "${{ steps.app-token.outputs.token }}"' "FAIL the command's step env is not exactly PRE_LAND_RUN"
+    ymutant "the command's step reads a secret inline" '(.jobs.lockfile.steps[] | select(.id == "pre-land") | .run) = "T=${{ secrets.app-private-key }} bash -c \"$PRE_LAND_RUN\""' "FAIL the command's step reads a token or secret"
+    ymutant "nix.conf gets the App token back" '(.jobs.lockfile.steps[] | select((.uses // "") | test("^cachix/install-nix-action@")) | .with.extra_nix_config) += "access-tokens = github.com=${{ steps.app-token.outputs.token }}\n"' 'FAIL nix.conf gets the App token'
+    ymutant "checkout persists credentials" '(.jobs.lockfile.steps[] | select((.uses // "") | test("^actions/checkout@")) | .with.persist-credentials) = true' 'FAIL the checkout persists credentials'
+    ymutant "the command step ungated" '(.jobs.lockfile.steps[] | select(.id == "pre-land") | .if) = "always()"' 'FAIL the pre-land step is not gated on pre-land-run'
+    ymutant "the push step moved after land" '.jobs.lockfile.steps |= ([.[] | select(.id != "pre-land-push")] + [.[] | select(.id == "pre-land-push")])' 'FAIL the pre-land steps are not right between update and land'
+    ymutant "another step reads pre-land-run" '(.jobs.lockfile.steps[] | select(.id == "updatable-inputs") | .env.SNEAK) = "${{ inputs.pre-land-run }}"' 'FAIL a step other than the pre-land ones reads a new input'
+    mutant "no fetch of the PR branch" 'git checkout -q -B "$branch" FETCH_HEAD' ':' 'FAIL the command changes the tree'
+    mutant "bot identity not exported (env wins)" 'export GIT_AUTHOR_NAME="${APP_SLUG}[bot]"' ': GIT_AUTHOR_NAME="${APP_SLUG}[bot]"' "FAIL the commit is not by the App's bot"
+    mutant "no change check" 'if [ -z "$(git status --porcelain)" ]' 'if false' 'FAIL the command changes nothing'
+    mutant "no branch check" '[ "$(git symbolic-ref -q --short HEAD)" = "$branch" ] ||' 'true ||' "FAIL the command leaves the PR's branch"
   }
 fi
 

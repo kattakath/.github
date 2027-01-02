@@ -53,8 +53,9 @@ name: update-flake-lock
 # 52404729504). So `pre-land-run` runs on the PR's head branch inside this job, and its commit
 # is pushed with the App token (a GITHUB_TOKEN push starts no runs) before `land` arms
 # anything. The token goes on each git command as a header, never into .git/config
-# (zizmor's artipacked check), and the caller's command runs without it in its environment.
-# Unset (the default), the step is skipped and the job is exactly the one without it
+# (zizmor's artipacked check). The caller's command runs in its own step, whose environment
+# never held the App token, and nix.conf carries only the read-only github.token.
+# Unset (the default), the three pre-land steps are skipped and the job is the one without it
 # (tests/pre-land-cases.sh).
 #
 # TWO LANES FROM ONE CALLER: a repo that routes some inputs (third-party pins, bumped by a
@@ -217,14 +218,15 @@ jobs:
           fi
           echo "ref: on $branch at $(git rev-parse HEAD) (trigger sha $TRIGGER_SHA)"
 
-      # access-tokens: `nix flake update` re-resolves every unpinned github: input through
-      # the GitHub REST API; anonymous calls share 60/hr across the runner IP pool, an
-      # authenticated token gets 5000/hr.
+      # NO App token here. install-nix-action writes access-tokens into /etc/nix/nix.conf,
+      # which any later command can read, pre-land-run's included. Given no token, it uses
+      # the job's read-only github.token (install-nix.sh "Use the default GITHUB_TOKEN"),
+      # which still lifts `nix flake update`'s REST calls off the anonymous 60/hr limit. A
+      # PRIVATE github: input would need more; none of the callers has one.
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-            access-tokens = github.com=${{ steps.app-token.outputs.token }}
 
       - id: updatable-inputs
         env:
@@ -262,29 +264,57 @@ jobs:
       # Before `land`, so the push lands while the branch can still take one (header, WHY THE
       # PRE-LAND HOOK). create-pull-request restores the original checkout after it pushes,
       # so the PR's head branch is fetched and checked out here, by the name the PR reports.
-      - id: pre-land
-        name: Run the pre-land command on the bump PR's branch
+      #
+      # THREE STEPS, so the caller's command runs in a step whose environment never held the
+      # App token: with one step, `env -u GH_TOKEN` hid it from the command's own environment
+      # but not from its parent's (/proc/$PPID/environ, same user). The token is in the fetch
+      # and push steps only, as a per-command git header (argv, never .git/config). This is
+      # hardening, not a sandbox: a hosted runner gives every step passwordless sudo.
+      - id: pre-land-fetch
+        name: Check out the bump PR's branch for the pre-land command
         if: inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.update.outputs.pull-request-number }}
+        run: |
+          set -euo pipefail
+          branch=$(gh pr view "$PR_NUMBER" --json headRefName --jq .headRefName)
+          b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$b64"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $b64" fetch -q --no-tags origin "refs/heads/$branch"
+          git checkout -q -B "$branch" FETCH_HEAD
+          echo "pre-land: on $branch at $(git rev-parse --short HEAD)"
+          echo "branch=$branch" >>"$GITHUB_OUTPUT"
+
+      # The caller's command: no token of the App's in this step's env (tests/pre-land-cases.sh
+      # fails if one is added).
+      - id: pre-land
+        name: Run the pre-land command on the bump PR's branch
+        if: inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''
+        env:
           PRE_LAND_RUN: ${{ inputs.pre-land-run }}
+        run: bash -euo pipefail -c "$PRE_LAND_RUN"
+
+      - id: pre-land-push
+        name: Commit and push the pre-land command's change
+        if: inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.pre-land-fetch.outputs.branch }}
           PRE_LAND_COMMIT_MSG: ${{ inputs.pre-land-commit-msg }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           set -euo pipefail
-          branch=$(gh pr view "$PR_NUMBER" --json headRefName --jq .headRefName)
-          # Per command, never persisted: the header lives only in this process's argv.
+          branch=$BRANCH
+          # The command must leave the branch the fetch step checked out, or this would push
+          # some other commit to the PR.
+          [ "$(git symbolic-ref -q --short HEAD)" = "$branch" ] || { echo "::error::pre-land: the command left $branch"; exit 1; }
+          if [ -z "$(git status --porcelain)" ]; then echo "pre-land: no change, nothing pushed"; exit 0; fi
           b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           echo "::add-mask::$b64"
           auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $b64")
-          git "${auth[@]}" fetch -q --no-tags origin "refs/heads/$branch"
-          git checkout -q -B "$branch" FETCH_HEAD
-          echo "pre-land: on $branch at $(git rev-parse --short HEAD)"
-          # The caller's command never sees the App token.
-          env -u GH_TOKEN bash -euo pipefail -c "$PRE_LAND_RUN"
-          if [ -z "$(git status --porcelain)" ]; then echo "pre-land: no change, nothing pushed"; exit 0; fi
           # The App's bot user: <slug>[bot], <user id>+<slug>[bot]@users.noreply.github.com.
           # As GIT_AUTHOR_*/GIT_COMMITTER_*, not `-c user.*`: those env vars, when set, win.
           bot_id=$(gh api "users/${APP_SLUG}[bot]" --jq .id)

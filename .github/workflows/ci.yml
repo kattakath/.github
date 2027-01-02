@@ -107,8 +107,9 @@ jobs:
       # The `land` step shared by arm-dependabot.yml and auto-merge.yml, extracted with the
       # runner's preinstalled yq (v4), against a stub gh, plus its mutation checks.
       - run: yq --version && bash tests/land-cases.sh
-      # update-flake-lock.yml's optional pre-land step: defaults keep today's job, and its
-      # script pushes the follow-up commit as the App's bot, against a local bare repo.
+      # update-flake-lock.yml's optional pre-land steps: defaults keep today's job, the App
+      # token stays out of the command's step and nix.conf, and the push step commits the
+      # follow-up as the App's bot, against a local bare repo.
       - run: bash tests/pre-land-cases.sh
       # update-flake-lock.yml's two-lane inputs: defaults keep the one-lane job, and the
       # input list honours include and exclude, against a fixture flake.lock.
