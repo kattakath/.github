@@ -190,6 +190,70 @@ check "a login in ALLOWED_IDS was accepted" test "$rc" = 1
 runplan ALLOWED_IDS=" 222"
 check "ALLOWED_IDS with a blank operator did not still arm the bot" eq "$(out arm | jq -r '[.[].pr] | join(" ")')" "5 6"
 
+# ---- Part 2b: the arm job's `record` and `bound` run: blocks, against a stub gh ----------
+# record must post the exact marker pin-guard parses (checked by running the real
+# pin-guard.sh on the posted body), and only for a new clean/hold with a head sha; bound must
+# pass a vetted PR only at the vetted head, on a queue base or when CLEAN.
+S=$t/steps
+mkdir -p "$S/bin"
+"$yq" '.jobs.arm.steps[] | select(.id == "record") | .run' "$wf" >"$S/record.sh"
+"$yq" '.jobs.arm.steps[] | select(.id == "bound") | .run' "$wf" >"$S/bound.sh"
+cat >"$S/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr comment") while [ $# -gt 0 ]; do [ "$1" = --body ] && { printf '%s' "$2" >"$S/posted"; exit 0; }; shift; done; exit 1 ;;
+  "pr diff") printf 'diff --git a/w.yml b/w.yml\n--- a/w.yml\n+++ b/w.yml\n@@ -1 +1 @@\n-      - uses: actions/cache@%s\n+      - uses: actions/cache@%s\n' "$(printf 'a%.0s' {1..40})" "$(printf 'b%.0s' {1..40})" ;;
+  "api graphql")
+    case "$*" in
+      *comments*) jq -n --arg h "$HEAD" --rawfile b "$S/posted" '{data: {repository: {pullRequest: {headRefOid: $h, comments: {nodes: [{author: {databaseId: 325621243}, body: $b}]}}}}}' ;;
+      *mergeStateStatus*) jq -n --arg h "$LIVE_HEAD" --arg m "$MSS" --argjson q "$QUEUE" '{data: {repository: {pullRequest: {headRefOid: $h, mergeStateStatus: $m, isMergeQueueEnabled: $q}}}}' ;;
+      *) echo "stub gh: unexpected graphql" >&2; exit 64 ;;
+    esac ;;
+  *) echo "stub gh: unexpected: $*" >&2; exit 64 ;;
+esac
+EOF
+chmod +x "$S/bin/gh"
+HEAD=$(printf '1%.0s' {1..40})
+export S HEAD
+verdict() { # verdict <verdict> <head> <cached>
+  jq -nc --arg v "$1" --arg h "$2" --argjson c "$3" '{repo: "o/r", pr: 7, head: $h, verdict: $v, cached: $c, reasons: ["r1"]}'
+}
+record() { # record <VERDICT json>: runs the step; posted body in $S/posted (absent: nothing posted)
+  rm -f "$S/posted"
+  VERDICT=$1 GH_REPO=o/r PR_NUMBER=7 GH_TOKEN=x PATH="$S/bin:$PATH" bash -e "$S/record.sh" >/dev/null 2>&1
+}
+record "$(verdict clean "$HEAD" false)"
+check "record did not post a new clean verdict" test -f "$S/posted"
+check "record's marker is not the first line pin-guard parses" \
+  eq "$(head -1 "$S/posted" 2>/dev/null)" "<!-- pin-vet head=$HEAD verdict=clean -->"
+: >"$S/out.gh"
+GH_REPO=o/r PR_NUMBER=7 VET_BOT_ID=325621243 GITHUB_OUTPUT="$S/out.gh" PATH="$S/bin:$PATH" \
+  bash "$here/../actions/pin-guard/pin-guard.sh" >/dev/null 2>&1
+check "pin-guard does not honour the comment record posts" grep -qx 'vetted=true' "$S/out.gh"
+record "$(verdict hold "$HEAD" false)"
+check "record did not post a new hold" eq "$(head -1 "$S/posted" 2>/dev/null)" "<!-- pin-vet head=$HEAD verdict=hold -->"
+record "$(verdict clean "$HEAD" true)"
+check "record posted a cached verdict again" test ! -f "$S/posted"
+record "$(verdict pending "$HEAD" false)"
+check "record posted a pending verdict" test ! -f "$S/posted"
+record "null"
+check "record posted for a PR with no verdict" test ! -f "$S/posted"
+record "$(verdict clean "" false)"
+check "record posted a verdict with no head" test ! -f "$S/posted"
+bound() { # bound <vetted head> <live head> <mergeStateStatus> <queue>: prints ok=
+  : >"$S/bound.out"
+  VERDICT=$(verdict clean "$1" false) LIVE_HEAD=$2 MSS=$3 QUEUE=$4 GH_REPO=o/r PR_NUMBER=7 GH_TOKEN=x \
+    GITHUB_OUTPUT="$S/bound.out" PATH="$S/bin:$PATH" bash -e "$S/bound.sh" >/dev/null 2>&1
+  sed -n 's/^ok=//p' "$S/bound.out"
+}
+OTHER=$(printf '2%.0s' {1..40})
+check "bound refused a vetted head on a queue base" eq "$(bound "$HEAD" "$HEAD" BLOCKED true)" true
+check "bound refused a CLEAN vetted head with no queue" eq "$(bound "$HEAD" "$HEAD" CLEAN false)" true
+check "bound passed a vetted PR that would arm plain auto-merge" eq "$(bound "$HEAD" "$HEAD" BLOCKED false)" false
+check "bound passed a PR whose head moved" eq "$(bound "$HEAD" "$OTHER" CLEAN true)" false
+check "bound passed a PR with no vetted head" eq "$(bound "" "$HEAD" CLEAN true)" false
+check "bound passed when neither head could be read" eq "$(bound "" "" CLEAN true)" false
+
 # ---- Part 3: mutants -------------------------------------------------------------------
 if [ -z "${1:-}" ]; then
   # mutant <what> <file: wf|plan> <literal text> <replacement> <FAIL text it must produce>
@@ -232,6 +296,13 @@ if [ -z "${1:-}" ]; then
     ymutant "any bot's vet" '(.jobs.arm.steps[] | select(.id == "pin-guard") | .with.vet-bot-id) = "${{ vars.OPERATOR_ID }}"' "FAIL pin-guard does not honour only the CI App's vet"
     ymutant "record in a dry run" 'del(.jobs.arm.steps[] | select(.id == "record") | .if)' "FAIL record runs in a dry run"
     ymutant "land ignores bound" '(.jobs.arm.steps[] | select(.id == "land") | .if) = "steps.pin-guard.outputs.allowed == '"'true'"' && !inputs.dry-run"' "FAIL land does not wait for pin-guard"
+    mutant "record marker drifts" wf '"<!-- pin-vet head=\($h) verdict=\($v) -->' '"<!-- pin-vet verdict=\($v) head=\($h) -->' "FAIL pin-guard does not honour the comment record posts"
+    mutant "record posts cached" wf '[ "$cached" = false ] ||' 'true ||' "FAIL record posted a cached verdict again"
+    mutant "record posts pending" wf 'case "$v" in clean | hold) ;;' 'case "$v" in clean | hold | pending) ;;' "FAIL record posted a pending verdict"
+    mutant "record without a head" wf '[[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::pin-vet' 'true || { echo "::warning::pin-vet' "FAIL record posted a verdict with no head"
+    mutant "bound ignores the head" wf '[ "$head" = "$vhead" ] && ' '' "FAIL bound passed a PR whose head moved"
+    mutant "bound ignores the queue" wf '{ [ "$queue" = true ] || [ "$mss" = CLEAN ]; }' 'true' "FAIL bound passed a vetted PR that would arm plain auto-merge"
+    mutant "bound without a vet" wf 'if [ -n "$vhead" ] && ' 'if ' "FAIL bound passed when neither head could be read"
     ymutant "alarm ignores vet" '.jobs.alarm.needs = ["plan", "arm", "report"]' "FAIL alarm does not watch the vet job"
     ymutant "report token writes PRs" '(.jobs.report.steps[] | select(.id == "issues-kattakath") | .with.permission-pull-requests) = "write"' "FAIL the report tokens are not issues write only"
     mutant "fork armed" plan 'and (.isCrossRepository == false) and (.isDraft == false))' 'and (.isDraft == false))' "FAIL a fork PR was armed"

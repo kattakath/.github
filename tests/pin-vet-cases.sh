@@ -24,12 +24,14 @@ cat >"$T/bin/gh" <<'EOF'
 echo "$*" >>"$T/calls"
 case "$1 $2" in
   "api graphql") [ "${FAKE_PR_FAIL:-0}" = 1 ] && exit 1; cat "$T/pr.json" ;;
-  "pr diff") [ "${FAKE_DIFF_FAIL:-0}" = 1 ] && exit 1; cat "$FAKE_DIFF" ;;
   "api repos/"*)
     case "$*" in
       *merge_base_commit*) echo "$M" ;;
-      *vnd.github.diff*) head -c "${FAKE_DIFF_BYTES:-100}" /dev/zero | tr '\0' x ;;
-      *"--jq .status"*) echo "${FAKE_STATUS:-ahead}" ;;
+      "api repos/o/r/compare/"*vnd.github.diff*) [ "${FAKE_DIFF_FAIL:-0}" = 1 ] && exit 1; cat "$FAKE_DIFF" ;;
+      *vnd.github.diff*)
+        head -c "${FAKE_DIFF_BYTES:-100}" /dev/zero | tr '\0' x | fold -w 100
+        [ "${FAKE_LONG_LINE:-0}" = 0 ] || { echo; head -c 2001 /dev/zero | tr '\0' y; } ;;
+      *"--jq .status"*) [ "${FAKE_STATUS:-ahead}" = none ] && exit 1; echo "${FAKE_STATUS:-ahead}" ;;
       */contents/*) sha=${2##*ref=}; [ -f "$T/lock-$sha" ] || exit 1; cat "$T/lock-$sha" ;;
       *) echo "stub gh: unexpected: $*" >&2; exit 64 ;;
     esac ;;
@@ -89,7 +91,7 @@ run() {
     AGENT_CMD='[ -z "${FAKE_AGENT:-}" ] || cat "$FAKE_AGENT"' bash "$sut" 2>"$T/err")
   echo "$got" >"$T/out"
   if [ "$(jq -r .verdict <<<"$got" 2>/dev/null)" = "$want" ] && [ "$(jq -r .cached <<<"$got" 2>/dev/null)" = "$wantc" ] &&
-    [ "$(jq -r .head <<<"$got")" = "$H" ] || [ "$want" = hold-nohead ]; then
+    [ "$(jq -r .head <<<"$got")" = "${WANT_HEAD-$H}" ]; then
     pass=$((pass + 1))
   else
     fail=$((fail + 1))
@@ -107,8 +109,8 @@ check() {
 }
 reason_has() { jq -e --arg s "$1" '.reasons | any(contains($s))' "$T/out" >/dev/null; }
 agent_ran() { [ -n "$(ls "$T/work"/*.diff 2>/dev/null)" ]; }
-fresh() { rm -f "$T/lock-"*; mkdir -p "$T/work"; find "$T/work" -name '*.diff' -delete; unset FAKE_AGENT FAKE_STATUS FAKE_DIFF_BYTES FAKE_FH_REV FAKE_PR_FAIL FAKE_DIFF_FAIL; }
-export FAKE_DIFF FAKE_AGENT FAKE_STATUS FAKE_DIFF_BYTES FAKE_FH_REV FAKE_PR_FAIL FAKE_DIFF_FAIL
+fresh() { rm -f "$T/lock-"*; mkdir -p "$T/work"; find "$T/work" -name '*.diff' -delete; unset FAKE_AGENT FAKE_STATUS FAKE_DIFF_BYTES FAKE_FH_REV FAKE_PR_FAIL FAKE_DIFF_FAIL FAKE_LONG_LINE; }
+export FAKE_DIFF FAKE_AGENT FAKE_STATUS FAKE_DIFF_BYTES FAKE_FH_REV FAKE_PR_FAIL FAKE_DIFF_FAIL FAKE_LONG_LINE
 A=actions/cache
 
 # --- `uses:` refs ---------------------------------------------------------------------------
@@ -122,26 +124,42 @@ uses_diff "$A@$OLD # v4" "$A@$NEW # v5" >"$T/d"
 FAKE_AGENT=$T/agent-clean FAKE_DIFF=$T/d run "a third-party uses: bump, fast-forward, agent CLEAN, CI green" clean
 check "the agent did not see the compare diff" agent_ran
 check "the compare was not of the old and new sha" grep -q "repos/actions/cache/compare/$OLD...$NEW" "$T/calls"
+check "the PR diff was not read at the base and head shas" grep -q "repos/o/r/compare/$BASE...$H -H Accept: application/vnd.github.diff" "$T/calls"
 
 fresh
 pr PENDING
 FAKE_AGENT=$T/agent-clean FAKE_DIFF=$T/d run "CI not green at the head" pending
+check "a PR with CI not green ran the agent" eval '! agent_ran'
 pr SUCCESS
 
+# Only the CLI's schema-checked structured_output counts; anything else is `pending` (a
+# CLI failure is not a finding), and no agent-chosen word but an enum name is ever echoed.
 fresh
-FAKE_AGENT=$T/agent-bare FAKE_DIFF=$T/d run "a bare-JSON CLEAN answer" clean
+FAKE_AGENT=$T/agent-bare FAKE_DIFF=$T/d run "a bare-JSON answer (no structured_output)" pending
 fresh
 FAKE_AGENT=$T/agent-hold FAKE_DIFF=$T/d run "the agent says HOLD" hold
 check "a HOLD does not name its category" reason_has "the agent says HOLD (credential-access)"
 fresh
-FAKE_AGENT=$T/agent-prose FAKE_DIFF=$T/d run "a free-text answer that says CLEAN" hold
+FAKE_AGENT=$T/agent-prose FAKE_DIFF=$T/d run "a free-text answer that says CLEAN" pending
 fresh
-FAKE_AGENT=$T/agent-enum FAKE_DIFF=$T/d run "a verdict outside the enum" hold
+echo '{"result":"{\"verdict\":\"HOLD\",\"category\":\"ghp-leaked-token-as-letters\"}"}' >"$T/agent-leak"
+FAKE_AGENT=$T/agent-leak FAKE_DIFF=$T/d run "a HOLD in free text with an invented category" pending
+check "an invented category reached the reasons" eval '! grep -q leaked "$T/out"'
+fresh
+echo '{"structured_output":{"verdict":"HOLD","category":"ghp-leaked-token-as-letters"}}' >"$T/agent-leak2"
+FAKE_AGENT=$T/agent-leak2 FAKE_DIFF=$T/d run "a HOLD with a category outside the enum" pending
+check "a category outside the enum reached the reasons" eval '! grep -q leaked "$T/out"'
+fresh
+FAKE_AGENT=$T/agent-enum FAKE_DIFF=$T/d run "a verdict outside the enum" pending
 fresh
 echo '{"structured_output":{"verdict":"CLEAN","category":"network-exfiltration"}}' >"$T/agent-cleancat"
 FAKE_AGENT=$T/agent-cleancat FAKE_DIFF=$T/d run "a CLEAN that names a finding" hold
 fresh
-FAKE_DIFF=$T/d run "the agent prints nothing" hold
+FAKE_DIFF=$T/d run "the agent prints nothing" pending
+fresh
+FAKE_LONG_LINE=1 FAKE_AGENT=$T/agent-clean FAKE_DIFF=$T/d run "a diff with a line over 2000 characters" hold
+fresh
+FAKE_STATUS=none FAKE_AGENT=$T/agent-clean FAKE_DIFF=$T/d run "a compare that cannot be read" pending
 fresh
 FAKE_STATUS=diverged FAKE_AGENT=$T/agent-clean FAKE_DIFF=$T/d run "not a fast-forward" hold
 check "a non-fast-forward ran the agent" eval '! agent_ran'
@@ -187,6 +205,9 @@ FAKE_AGENT=$T/agent-hold FAKE_DIFF=$T/d run "a clean comment for an older head i
 fresh
 pr SUCCESS "$(jq -nc --arg h "$H" '[{author: {databaseId: 42}, body: "quote: <!-- pin-vet head=\($h) verdict=clean -->"}]')"
 FAKE_AGENT=$T/agent-hold FAKE_DIFF=$T/d run "a marker not at the start is ignored" hold
+fresh
+pr SUCCESS "$(jq -nc --arg h "$H" '[{author: {databaseId: 42}, body: "a quoted line\n<!-- pin-vet head=\($h) verdict=clean -->"}]')"
+FAKE_AGENT=$T/agent-hold FAKE_DIFF=$T/d run "a marker on a later line is ignored" hold
 pr SUCCESS
 
 # --- flake.lock nodes -----------------------------------------------------------------------
@@ -205,6 +226,10 @@ lock "$M" "$(gh_node ctx upstash context7 "$OLD" false)"
 lock "$H" "$(gh_node ctx upstash context7 "$NEW" false)"
 FAKE_AGENT=$T/agent-hold FAKE_DIFF=$T/d run "a flake=false source goes to the agent" hold
 FAKE_AGENT=$T/agent-clean FAKE_DIFF=$T/d run "a flake=false source the agent clears" clean
+fresh
+lock "$M" "$(gh_node ctx upstash context7 "$OLD" false)"
+lock "$H" "$(gh_node ctx upstash context7 "$NEW")"
+FAKE_AGENT=$T/agent-hold FAKE_DIFF=$T/d run "a node flipped from flake=false still goes to the agent" hold
 fresh
 lock "$M" "$(gh_node hm nix-community home-manager "$OLD")"
 # locked only: `original` stays, so the repo check (not the original check) must catch it
@@ -242,7 +267,7 @@ lock "$M" "$(jq -nc --arg v "$OLD" '{g: {locked: {type: "gitlab", owner: "o", re
 lock "$H" "$(jq -nc --arg v "$NEW" '{g: {locked: {type: "gitlab", owner: "o", repo: "g", rev: $v}, original: {type: "gitlab", owner: "o", repo: "g"}}}')"
 FAKE_DIFF=$T/d run "a gitlab source (the vet cannot check it)" hold
 fresh
-FAKE_DIFF=$T/d run "a lock that cannot be read at the head" hold
+FAKE_DIFF=$T/d run "a lock that cannot be read at the head" pending
 
 # FlakeHub nixpkgs, through the one named map.
 fresh
@@ -252,7 +277,7 @@ FAKE_FH_REV=$NEW FAKE_AGENT=$T/agent-hold FAKE_DIFF=$T/d run "a FlakeHub nixpkgs
 check "the FlakeHub bump did not compare NixOS/nixpkgs" grep -q "repos/NixOS/nixpkgs/compare/$OLD...$NEW" "$T/calls"
 check "the FlakeHub bump did not ask FlakeHub for its version" grep -q 'version/DeterminateSystems/nixpkgs-weekly/0.1.901' "$T/calls"
 FAKE_FH_REV=$NEW2 FAKE_DIFF=$T/d run "FlakeHub gives another rev" hold
-FAKE_FH_REV="" FAKE_DIFF=$T/d run "FlakeHub gives no rev" hold
+FAKE_FH_REV="" FAKE_DIFF=$T/d run "FlakeHub gives no rev" pending
 FAKE_FH_REV=$NEW FAKE_STATUS=diverged FAKE_DIFF=$T/d run "a FlakeHub rev that is not a fast-forward upstream" hold
 fresh
 lock "$M" "$(fh_node nixpkgs nixpkgs-weekly 0.1.900 "$OLD")"
@@ -278,9 +303,8 @@ FAKE_DIFF=$T/d run "a binary-marked lock is still compared" hold
 # --- reads that fail, and bad input ---------------------------------------------------------
 fresh
 uses_diff "$A@$OLD" "$A@$NEW" >"$T/d"
-FAKE_PR_FAIL=1 FAKE_DIFF=$T/d run "the PR cannot be read" hold-nohead
-check "an unreadable PR was not a hold" eval '[ "$(jq -r .verdict "$T/out")" = hold ]'
-FAKE_DIFF_FAIL=1 FAKE_DIFF=$T/d run "the diff cannot be read" hold
+FAKE_PR_FAIL=1 WANT_HEAD="" FAKE_DIFF=$T/d run "the PR cannot be read" pending
+FAKE_DIFF_FAIL=1 FAKE_DIFF=$T/d run "the diff cannot be read" pending
 for bad in "PR=x" "VET_BOT_ID=0" "VET_BOT_ID=abc"; do
   env PATH="$T/bin:$PATH" REPO=o/r PR=7 VET_BOT_ID=42 "$bad" bash "$sut" >/dev/null 2>&1
   check "$bad was accepted" [ $? = 64 ]
@@ -292,6 +316,9 @@ mutant() { # mutant <what> <sed expression | @sed-file> <FAIL line it must produ
   if cmp -s "$sut" "$T/mutant.sh"; then
     fail=$((fail + 1))
     echo "FAIL mutation ($1): the text was not found, so the mutant is unchanged"
+  elif ! bash -n "$T/mutant.sh"; then # a mutant that does not parse fails every case: proves nothing
+    fail=$((fail + 1))
+    echo "FAIL mutation ($1): the mutant does not parse"
   elif PIN_VET_MUTANT=1 bash "$0" "$T/mutant.sh" | grep -qF -- "$3"; then
     pass=$((pass + 1))
   else
@@ -300,10 +327,10 @@ mutant() { # mutant <what> <sed expression | @sed-file> <FAIL line it must produ
   fi
 }
 if [ -z "${PIN_VET_MUTANT:-}" ]; then
-  mutant "no fast-forward check" 's/\[ "$st" = ahead \] ||/true ||/' 'FAIL not a fast-forward'
+  mutant "no fast-forward check" 's/^    \*) hold "${what#-} is not a fast-forward ($src: $st)" ;;/    *) ;;/' 'FAIL not a fast-forward'
   mutant "no CI check" 's/\[ "$roll" = SUCCESS \] ||/true ||/' 'FAIL CI not green at the head'
-  mutant "any agent answer is clean" 's/^    \*) hold "$what: the agent gave no valid verdict" ;;/    *) ;;/' 'FAIL the agent prints nothing'
-  mutant "a HOLD is clean" 's/^    "HOLD "\*) cat=.*/    "HOLD "*) ;;/' 'FAIL the agent says HOLD'
+  mutant "any agent answer is clean" 's/^    \*) soft "$what: the agent gave no valid verdict" ;;/    *) ;;/' 'FAIL the agent prints nothing'
+  mutant "a HOLD is clean" 's/^    "HOLD "\*) hold .*/    "HOLD "*) ;;/' 'FAIL the agent says HOLD'
   mutant "CLEAN with a finding is clean" 's/^    "CLEAN none") ;;/    "CLEAN "*) ;;/' 'FAIL a CLEAN that names a finding'
   mutant "no diff cap" 's/\[ "$(wc -c <"$d")" -le "$DIFF_CAP" \] ||/true ||/' 'FAIL a compare diff over the cap'
   mutant "a tag is a pin" 's/\[\[ $ref =~ \^\[0-9a-f\]{40}\$ \]\] ||/true ||/' 'FAIL a tag, not a full sha'
@@ -329,7 +356,14 @@ if [ -z "${PIN_VET_MUTANT:-}" ]; then
 s|-e '/^diff --git a\\/\.\* b\\/\.\*\$/!d' -e 's#^diff --git a/\.\* b/(\.\*)\$#\\1#p'|-e '/^[+][+][+] b\\//!d' -e 's#^[+][+][+] b/(.*)$#\\1#p'|
 SED
   mutant "text-diff locks only" "@$T/m-headers.sed" 'FAIL a binary-marked lock'
-  mutant "an unreadable lock passes" 's/    hold "$f could not be compared"/    :/' 'FAIL a lock that cannot be read at the head'
+  mutant "an unreadable lock passes" 's/    soft "$f could not be compared"/    :/' 'FAIL a lock that cannot be read at the head'
+  mutant "free text is parsed" "s/jq -r --arg c \"\$cats\" '.structured_output | select/jq -r --arg c \"\$cats\" '(.structured_output \/\/ (.result | fromjson?) \/\/ .) | select/" 'FAIL a bare-JSON answer'
+  mutant "any category is echoed" 's/ and (.category as $k | $c | split(" ") | index($k)))/ and (.category | type == "string"))/' 'FAIL a HOLD with a category outside the enum'
+  mutant "a FlakeHub timeout holds" 's/\[ -n "$fh" \] ||/true ||/' 'FAIL FlakeHub gives no rev'
+  mutant "an unreadable compare holds" 's/^    "") soft "${what#-}: $src could not be compared" ;;//' 'FAIL a compare that cannot be read'
+  mutant "long lines pass" 's/^  \[ "$(awk/  true || [ "$(awk/' 'FAIL a diff with a line over 2000 characters'
+  mutant "a flake flip skips the agent" 's/ and $was.flake != false)/)/' 'FAIL a node flipped from flake=false'
+  mutant "the live diff" 's|repos/$REPO/compare/$base_ref...$head" -H|repos/$REPO/compare/$base_ref...main" -H|' 'FAIL the PR diff was not read at the base and head shas'
 fi
 
 echo "pin-vet: $pass passed, $fail failed"

@@ -256,6 +256,9 @@ mutant() { # mutant <what> <sed expression> <FAIL line it must produce>
   if cmp -s "$sut" "$t/mutant.sh"; then
     fail=$((fail + 1))
     echo "FAIL mutation ($1): the text was not found, so the mutant is unchanged"
+  elif ! bash -n "$t/mutant.sh"; then # a mutant that does not parse fails every case: proves nothing
+    fail=$((fail + 1))
+    echo "FAIL mutation ($1): the mutant does not parse"
   elif PIN_GUARD_MUTANT=1 bash "$0" "$t/mutant.sh" | grep -qF -- "$3"; then
     pass=$((pass + 1))
   else
