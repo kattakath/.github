@@ -142,7 +142,7 @@ run() {
   (
     cd "$t/pl" || exit 99
     GITHUB_OUTPUT="$t/gho" GH_TOKEN=tok-read REPO=o/r BRANCH=$B bash -e "$t/fetch.sh" || exit
-    PRE_LAND_RUN="$3" bash -e "$t/run.sh" || exit
+    T_KEEP="$t/keep.bin" PRE_LAND_RUN="$3" bash -e "$t/run.sh" || exit
     GITHUB_OUTPUT="$t/gho" BRANCH=$B BASE="$(outv base)" bash -e "$t/diff.sh" || exit
     [ -n "$(outv patch)" ] || exit 0
     eval "${4:-:}"
@@ -170,6 +170,13 @@ check "the commit message is not pre-land-commit-msg" eq "$(git -C "$t/origin.gi
 check "the pushed tree lacks the command's file" eq "$(git -C "$t/origin.git" show "$B:sdk.pin")" synced
 check "the command did not run on the PR's branch" eq "$(git -C "$t/origin.git" show "$B:flake.lock")" 2
 check "a token was written to .git/config" sh -c "! grep -qi extraheader '$t/pl/.git/config' '$t/fin/.git/config'"
+
+# What survives the patch trip: a new binary file, a deletion, a mode change, a new dir.
+# shellcheck disable=SC2016 # the command is expanded by the step, not here
+run "the command makes a binary, deletes, chmods" 0 'head -c 3000 /dev/urandom > blob.bin; cp blob.bin "$T_KEEP"; git rm -q flake.lock; mkdir -p d; printf "#!/bin/sh\n" > d/x.sh; chmod +x d/x.sh'
+check "a binary file did not survive byte for byte" sh -c "git -C '$t/origin.git' show '$B:blob.bin' | cmp -s - '$t/keep.bin'"
+check "a deletion did not survive" sh -c "! git -C '$t/origin.git' cat-file -e '$B:flake.lock' 2>/dev/null"
+check "an exec bit did not survive" eq "$(git -C "$t/origin.git" ls-tree "$B" d/x.sh | cut -c1-6)" 100755
 
 run "the command changes nothing" 0 'true'
 check "an unchanged tree was pushed" same
@@ -252,6 +259,7 @@ if [ -z "${1:-}" ]; then
     ymutant "lockfile loses its output" 'del(.jobs.lockfile.outputs)' 'FAIL lockfile does not output the PR number'
     mutant "diff: no HEAD check" 'if [ "$(git symbolic-ref -q --short HEAD)" != "$BRANCH" ] || [ "$(git rev-parse HEAD)" != "$BASE" ]; then' 'if false; then' 'FAIL the command commits its change'
     mutant "diff: no cap" 'if [ "${#patch}" -gt 100000 ]; then' 'if false; then' 'FAIL the change is over the cap'
+    mutant "diff: a text-only patch" 'git diff --cached --binary | gzip' 'git diff --cached | gzip' 'FAIL a binary file did not survive'
     mutant "diff: no-change check" 'if git diff --cached --quiet; then' 'if false; then' 'FAIL the command changes nothing'
     mutant "push: no base check" '[ "$(git rev-parse HEAD)" = "$BASE" ] ||' 'true ||' 'FAIL the branch moved before the push'
     mutant "push: bot identity not exported" 'export GIT_AUTHOR_NAME="${APP_SLUG}[bot]"' ': GIT_AUTHOR_NAME="${APP_SLUG}[bot]"' "FAIL the commit is not by the App's bot"
