@@ -26,7 +26,9 @@ name: pr-steward
 # TOKENS. Every App token names its repositories (zizmor github-app): the plan reads with
 # read-only tokens for the fleet repos, one per owner; each arm job mints a token for ITS
 # repo only (contents + pull_requests write); the report job mints issues write for the
-# fleet repos. No step runs code from a PR: everything is API calls.
+# fleet repos. No step runs code from a PR: everything is API calls. A fleet repo the App is
+# not installed on fails the token mint for its owner, so that run arms and reports nothing
+# and the alarm issue ("PR steward is failing") fires here: install the App, then rerun.
 #
 # Dispatch with dry-run: true to see the plan without arming, disarming or reporting.
 

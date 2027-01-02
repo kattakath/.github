@@ -77,6 +77,7 @@ mkdir -p "$t/bin" "$t/fx"
 cat >"$t/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 o="" n=""
+printf '%s\n' "$@" >"$T/query" # every argument, the multi-line query= one included
 while [ $# -gt 0 ]; do case "$1" in -F) case "$2" in o=*) o=${2#o=} ;; n=*) n=${2#n=} ;; esac; shift 2 ;; *) shift ;; esac; done
 echo "$o/$n $GH_TOKEN" >>"$T/calls"
 [ -f "$T/fx/$o--$n.json" ] || { echo "HTTP 404" >&2; exit 1; }
@@ -127,10 +128,10 @@ check "another author's PR was armed" eq "$(out arm | jq '[.[] | select(.pr == 4
 ba=$(body kattakath/a)
 check "the red PR is not reported with every failing check" has "$ba" "- #5 red: gate, lint, ext/ci"
 check "a passing check was reported as failing" eq "$(grep -c 'docs' <<<"$ba")" 0
-check "the fork is not reported as stuck" has "$ba" "- #2 stuck 36h: a fork PR, never auto-armed"
-check "the draft is not reported as stuck" has "$ba" "- #3 stuck 36h: a draft"
-check "another author is not reported as stuck" has "$ba" "- #4 stuck 36h: author someone is not one the steward arms"
-check "an armed, unmerged PR is not reported" has "$ba" "- #6 stuck 36h: armed, but not merged"
+check "the fork is not reported as stuck" has "$ba" "- #2 open over 6h: a fork PR, never auto-armed"
+check "the draft is not reported as stuck" has "$ba" "- #3 open over 6h: a draft"
+check "another author is not reported as stuck" has "$ba" "- #4 open over 6h: author someone is not one the steward arms"
+check "an armed, unmerged PR is not reported" has "$ba" "- #6 open over 6h: armed, but not merged"
 check "a fresh green PR was reported" eq "$(grep -c '#1 ' <<<"$ba")" 0
 check "a fork's red PR was reported as ours to fix" eq "$(grep -c '#7' <<<"$ba")" 0
 check "a repo with lines is not a problem" eq "$(out report | jq -r '.[] | select(.repo == "kattakath/a") | .state')" "problem"
@@ -144,8 +145,20 @@ check "LIST_ONLY queried GitHub" test ! -s "$t/calls"
 printf 'github.com/kattakath/a\n' >"$t/fleet2"
 runplan LIST_ONLY=1 FLEET_FILE="$t/fleet2"
 check "LIST_ONLY printed an owner with no fleet repo" eq "$(tr '\n' ' ' <"$t/go")" "repos-kattakath=a "
+q=$(cat "$t/query")
+for f in isCrossRepository isDraft "... on User { databaseId }" "... on Bot { databaseId }" "statusCheckRollup { state"; do
+  check "the query does not ask for $f" has "$q" "$f"
+done
+# The body is the issue-keeper dedupe key: an hour later it must read the same, byte for byte.
+runplan NOW=$((NOW + 3600))
+check "the report changed an hour later with no PR change" eq "$(body kattakath/a)" "$ba"
+# A field GitHub did not return (null) must refuse, never read as same-repo or not-draft.
+pr 9 111 op null null "$new" false SUCCESS "$ok_ctx" | repo >"$t/fx/ismailkattakath--b.json"
+runplan
+check "a PR with null fork/draft fields was armed" eq "$(out arm | jq '[.[] | select(.pr == 9)] | length')" 0
+pr 8 111 op false false "$new" false SUCCESS "$ok_ctx" | repo >"$t/fx/ismailkattakath--b.json"
 runplan STUCK_HOURS=48
-check "a PR younger than STUCK_HOURS was reported stuck" eq "$(body kattakath/a | grep -c stuck)" 0
+check "a PR younger than STUCK_HOURS was reported stuck" eq "$(body kattakath/a | grep -c 'open over')" 0
 # Refusals before any query.
 for c in "bad line|github.com/kattakath/a b" "not github.com|gitlab.com/kattakath/a" "unknown owner|github.com/stranger/x" "path traversal|github.com/kattakath/../x" "dot-dot repo|github.com/kattakath/.."; do
   printf '%s\n' "${c#*|}" >"$t/fleet"
@@ -201,12 +214,17 @@ if [ -z "${1:-}" ]; then
     ymutant "land in a dry run" '(.jobs.arm.steps[] | select(.id == "land") | .if) = "steps.pin-guard.outputs.allowed == '"'true'"'"' "FAIL land does not wait for pin-guard"
     ymutant "report in a dry run" 'del(.jobs.report.if)' "FAIL report runs in a dry run"
     ymutant "report token writes PRs" '(.jobs.report.steps[] | select(.id == "issues-kattakath") | .with.permission-pull-requests) = "write"' "FAIL the report tokens are not issues write only"
-    mutant "fork armed" plan 'and (.isCrossRepository | not) and (.isDraft | not))' 'and (.isDraft | not))' "FAIL a fork PR was armed"
-    mutant "draft armed" plan 'and (.isCrossRepository | not) and (.isDraft | not))' 'and (.isCrossRepository | not))' "FAIL a draft was armed"
+    mutant "fork armed" plan 'and (.isCrossRepository == false) and (.isDraft == false))' 'and (.isDraft == false))' "FAIL a fork PR was armed"
+    mutant "draft armed" plan 'and (.isCrossRepository == false) and (.isDraft == false))' 'and (.isCrossRepository == false))' "FAIL a draft was armed"
+    mutant "null reads as same-repo" plan 'and (.isCrossRepository == false) and (.isDraft == false))' 'and (.isCrossRepository | not) and (.isDraft | not))' "FAIL a PR with null fork/draft fields was armed"
+    mutant "age in the line" plan 'open over \($stuck)h:' 'open \($age)h:' "FAIL the report changed an hour later"
+    mutant "query drops isCrossRepository" plan 'number isDraft isCrossRepository createdAt' 'number isDraft createdAt' "FAIL the query does not ask for isCrossRepository"
+    mutant "query drops isDraft" plan 'number isDraft isCrossRepository createdAt' 'number isCrossRepository createdAt' "FAIL the query does not ask for isDraft"
+    mutant "query drops the Bot id" plan ' ... on Bot { databaseId }' '' "FAIL the query does not ask for ... on Bot { databaseId }"
     mutant "any author armed" plan 'arm: (($ids | index($id)) != null and' 'arm: (true and' "FAIL another author's PR was armed"
     mutant "cancelled not failing" plan '"FAILURE","TIMED_OUT","CANCELLED",' '"FAILURE","TIMED_OUT",' "FAIL the red PR is not reported with every failing check"
     mutant "statuses ignored" plan 'else select(.state == "FAILURE" or .state == "ERROR") | .context end' 'else empty end' "FAIL the red PR is not reported with every failing check"
-    mutant "fork red reported" plan '((.isCrossRepository | not) and ($roll.state' '((true) and ($roll.state' "FAIL a fork's red PR was reported as ours to fix"
+    mutant "fork red reported" plan '((.isCrossRepository == false) and ($roll.state' '((true) and ($roll.state' "FAIL a fork's red PR was reported as ours to fix"
     mutant "stuck ignores age" plan 'elif $age >= $stuck then' 'elif true then' "FAIL a fresh green PR was reported"
     mutant "unreadable repo skipped" plan '    report=$(jq -c --arg repo "$r" '"'"'. + [{repo: $repo, state: "problem"' '    true || report=$(jq -c --arg repo "$r" '"'"'. + [{repo: $repo, state: "problem"' "FAIL an unreadable repo is not a problem"
     mutant "one token for all" plan 'owner=${r%%/*} var="TOKEN_${owner//-/_}"' 'owner=${r%%/*} var="TOKEN_kattakath"' "FAIL a repo was queried with another owner's token"

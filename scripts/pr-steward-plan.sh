@@ -51,7 +51,7 @@ ids_json=$(printf '%s\n' $ALLOWED_IDS | jq -R 'tonumber' | jq -s .)
 
 # shellcheck disable=SC2016 # GraphQL variables, not shell ones
 q='query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
-     pullRequests(states: OPEN, first: 100) { nodes {
+     pullRequests(states: OPEN, first: 100) { totalCount nodes {
        number isDraft isCrossRepository createdAt autoMergeRequest { enabledAt }
        author { login ... on User { databaseId } ... on Bot { databaseId } }
        commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
@@ -65,13 +65,16 @@ classify='.data.repository.pullRequests.nodes[]
            | ["FAILURE","TIMED_OUT","CANCELLED","ACTION_REQUIRED","STARTUP_FAILURE"] | index($c)) | .name
          else select(.state == "FAILURE" or .state == "ERROR") | .context end]) as $failing
   | ((($now - (.createdAt | fromdateiso8601)) / 3600) | floor) as $age
-  | ((.isCrossRepository | not) and ($roll.state == "FAILURE" or $roll.state == "ERROR")) as $red
+  | ((.isCrossRepository == false) and ($roll.state == "FAILURE" or $roll.state == "ERROR")) as $red
   | {repo: $repo, pr: .number,
-     arm: (($ids | index($id)) != null and (.isCrossRepository | not) and (.isDraft | not)),
+     # == false, never `| not`: a missing field (null) must refuse, not read as same-repo.
+     arm: (($ids | index($id)) != null and (.isCrossRepository == false) and (.isDraft == false)),
      line: (if $red then "- #\(.number) red: \(if $failing == [] then "the check rollup failed" else $failing | join(", ") end)"
-            elif $age >= $stuck then "- #\(.number) stuck \($age)h: \(
-              if .isCrossRepository then "a fork PR, never auto-armed"
-              elif .isDraft then "a draft"
+            # No age in the line: it is the issue-keeper dedupe key, so a number that grows
+            # every hour would post a comment every hour.
+            elif $age >= $stuck then "- #\(.number) open over \($stuck)h: \(
+              if .isCrossRepository != false then "a fork PR, never auto-armed"
+              elif .isDraft != false then "a draft"
               elif ($ids | index($id)) == null then "author \(.author.login // "unknown") is not one the steward arms"
               elif .autoMergeRequest != null then "armed, but not merged"
               else "not armed (a held third-party pin, or the arm failed)" end)"
@@ -86,6 +89,8 @@ for r in "${repos[@]}"; do
     report=$(jq -c --arg repo "$r" '. + [{repo: $repo, state: "problem", body: "- the PR steward could not read this repo'"'"'s open PRs"}]' <<<"$report")
     continue
   fi
+  total=$(jq '.data.repository.pullRequests.totalCount // 0' <<<"$out")
+  [ "$total" -le 100 ] || echo "::warning title=pr-steward::$r has $total open PRs; only the first 100 are read"
   arm=$(jq -c --argjson rows "[${rows//$'\n'/,}]" '. + [$rows[] | select(.arm) | {repo, owner: (.repo | split("/")[0]), name: (.repo | split("/")[1]), pr}]' <<<"$arm")
   body=$(jq -r --argjson rows "[${rows//$'\n'/,}]" '[$rows[] | .line // empty] | join("\n")' <<<'null')
   report=$(jq -c --arg repo "$r" --arg body "$body" \
