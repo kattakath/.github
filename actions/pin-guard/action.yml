@@ -10,6 +10,12 @@ inputs:
   pr-number:
     description: The PR to check.
     required: true
+  repo:
+    description: >-
+      owner/name of the PR's repo. Default: the running repo. The fleet PR steward
+      (pr-steward.yml) checks PRs in other repos, with a token minted for that repo.
+    required: false
+    default: ${{ github.repository }}
   fleet-owners:
     description: Space-separated GitHub owners whose pins may be auto-armed.
     required: false
@@ -47,5 +53,5 @@ runs:
         FLEET_OWNERS: ${{ inputs.fleet-owners }}
         DISARM: ${{ inputs.disarm }}
         GH_TOKEN: ${{ inputs.token }}
-        GH_REPO: ${{ github.repository }}
+        GH_REPO: ${{ inputs.repo }}
       run: bash "$GITHUB_ACTION_PATH/pin-guard.sh"

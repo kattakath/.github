@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# The fleet PR steward: pr-steward.yml's shape (who it arms, with which token, when it
+# writes nothing) and scripts/pr-steward-plan.sh against a stub gh, plus mutation checks.
+# No token, no network.
+# Usage: tests/pr-steward-cases.sh [workflow-file] [plan-script]   (env YQ: a yq v4 binary)
+# shellcheck disable=SC2016 # `${{ ... }}` below is literal workflow text, not shell
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+wf=${1:-$here/../.github/workflows/pr-steward.yml}
+plan=${2:-$here/../scripts/pr-steward-plan.sh}
+pg=$here/../actions/pin-guard/action.yml
+yq=${YQ:-yq}
+t=$(mktemp -d)
+pass=0 fail=0
+ok() { pass=$((pass + 1)); }
+bad() {
+  fail=$((fail + 1))
+  echo "FAIL $1"
+}
+check() { # check <name> <command...>: pass when the command succeeds
+  local name=$1
+  shift
+  if "$@"; then ok; else bad "$name"; fi
+}
+eq() { [ "$1" = "$2" ] || { echo "  got: $1" >&2; return 1; }; }
+has() { case "$1" in *"$2"*) ;; *) echo "  missing '$2' in: $1" >&2; return 1 ;; esac; }
+y() { "$yq" "$1" "$wf"; }
+
+# ---- Part 1: the workflow --------------------------------------------------------------
+check "the triggers are not exactly schedule and workflow_dispatch" eq "$(y '.on | keys | join(" ")')" "schedule workflow_dispatch"
+check "the workflow's permissions are not contents: read only" eq "$(y '.permissions | to_entries | map(.key + "=" + .value) | join(" ")')" "contents=read"
+check "a job other than alarm sets permissions" eq "$(y '[.jobs | to_entries[] | select(.value.permissions != null) | .key] | join(" ")')" "alarm"
+check "alarm's permissions are not contents read + issues write" eq "$(y '.jobs.alarm.permissions | to_entries | map(.key + "=" + .value) | join(" ")')" "contents=read issues=write"
+check "a checkout fetches a ref or keeps credentials" eq \
+  "$(y '[.jobs[].steps[] | select(.uses // "" | test("^actions/checkout@")) | select(.with.ref != null or .with.persist-credentials != false)] | length')" 0
+check "the jobs are not plan arm report alarm" eq "$(y '.jobs | keys | join(" ")')" "plan arm report alarm"
+# Who is armed: numeric ids only, the operator by the org variable.
+check "ALLOWED_IDS is not the operator + dependabot + this App + the sandbox App" eq \
+  "$(y '.jobs.plan.steps[] | select(.id == "plan") | .env.ALLOWED_IDS')" '${{ vars.OPERATOR_ID }} 49699333 325621243 372387695'
+check "the plan does not read the fleet list from nix-config" has \
+  "$(y '.jobs.plan.steps[] | select(.id == "fleet") | .run')" "repos/kattakath/nix-config/contents/.claude/skills/fleet-doctor/fleet-repos.txt"
+check "an App token is not limited to named repositories" eq \
+  "$(y '[.jobs[].steps[] | select(.uses // "" | test("create-github-app-token")) | select((.with.repositories // "") == "")] | length')" 0
+check "an owner-wide token step is not skipped when its owner has no fleet repo" eq \
+  "$(y '[(.jobs.plan.steps[], .jobs.report.steps[]) | select(.uses // "" | test("create-github-app-token")) | (.if // "") + " | " + .with.repositories] | join("\n")')" \
+  "steps.fleet.outputs.repos-kattakath != '' | \${{ steps.fleet.outputs.repos-kattakath }}
+steps.fleet.outputs.repos-ismailkattakath != '' | \${{ steps.fleet.outputs.repos-ismailkattakath }}
+needs.plan.outputs.repos-kattakath != '' | \${{ needs.plan.outputs.repos-kattakath }}
+needs.plan.outputs.repos-ismailkattakath != '' | \${{ needs.plan.outputs.repos-ismailkattakath }}"
+check "the fleet step holds a secret" eq "$(y '.jobs.plan.steps[] | select(.id == "fleet") | [.env[]] | map(select(test("secrets"))) | length')" 0
+check "the plan's tokens are not read-only" eq \
+  "$(y '[.jobs.plan.steps[] | select(.uses // "" | test("create-github-app-token")) | .with | with_entries(select(.key | test("^permission-"))) | to_entries[] | .value] | unique | join(" ")')" "read"
+# The arm job: a token for the PR's repo only, pin-guard before land, nothing in a dry run.
+arm_tok='.jobs.arm.steps[] | select(.id == "app-token") | .with'
+check "the arm token is not scoped to the PR's repo" eq "$(y "$arm_tok | .owner + \" \" + .repositories")" '${{ matrix.owner }} ${{ matrix.name }}'
+check "the arm token is not contents+pull_requests write only" eq \
+  "$(y "$arm_tok | with_entries(select(.key | test(\"^permission-\"))) | to_entries | map(.key + \"=\" + .value) | join(\" \")")" "permission-contents=write permission-pull-requests=write"
+check "the arm steps are not checkout, key check, token, pin-guard, land" eq \
+  "$(y '[.jobs.arm.steps[] | .id // .uses // .name] | join(" | ")')" \
+  "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 | Fail closed on a missing App key | app-token | pin-guard | land"
+check "pin-guard is not this checkout's, for the matrix repo and PR" eq \
+  "$(y '.jobs.arm.steps[] | select(.id == "pin-guard") | .uses + " " + .with.repo + " " + .with.pr-number')" './actions/pin-guard ${{ matrix.repo }} ${{ matrix.pr }}'
+check "pin-guard disarms in a dry run" eq "$(y '.jobs.arm.steps[] | select(.id == "pin-guard") | .with.disarm')" "\${{ inputs.dry-run && 'false' || 'true' }}"
+check "land does not wait for pin-guard and skip a dry run" eq \
+  "$(y '.jobs.arm.steps[] | select(.id == "land") | .if')" "steps.pin-guard.outputs.allowed == 'true' && !inputs.dry-run"
+check "land does not act on the matrix repo and PR" eq \
+  "$(y '.jobs.arm.steps[] | select(.id == "land") | .env.GH_REPO + " " + .env.PR_NUMBER')" '${{ matrix.repo }} ${{ matrix.pr }}'
+check "report runs in a dry run" eq "$(y '.jobs.report.if')" '${{ !inputs.dry-run }}'
+check "alarm runs in a dry run or on cancel" eq "$(y '.jobs.alarm.if')" '${{ !cancelled() && !inputs.dry-run }}'
+check "the report tokens are not issues write only" eq \
+  "$(y '[.jobs.report.steps[] | select(.uses // "" | test("create-github-app-token")) | .with | with_entries(select(.key | test("^permission-"))) | to_entries[] | .key + "=" + .value] | unique | join(" ")')" "permission-issues=write"
+check "pin-guard's action does not target its repo input" eq "$("$yq" '.runs.steps[0].env.GH_REPO' "$pg")" '${{ inputs.repo }}'
+check "pin-guard's repo input does not default to the running repo" eq "$("$yq" '.inputs.repo.default' "$pg")" '${{ github.repository }}'
+
+# ---- Part 2: the plan script against a stub gh ------------------------------------------
+mkdir -p "$t/bin" "$t/fx"
+cat >"$t/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+o="" n=""
+while [ $# -gt 0 ]; do case "$1" in -F) case "$2" in o=*) o=${2#o=} ;; n=*) n=${2#n=} ;; esac; shift 2 ;; *) shift ;; esac; done
+echo "$o/$n $GH_TOKEN" >>"$T/calls"
+[ -f "$T/fx/$o--$n.json" ] || { echo "HTTP 404" >&2; exit 1; }
+cat "$T/fx/$o--$n.json"
+EOF
+chmod +x "$t/bin/gh"
+NOW=$(date -u -d 2027-01-02T12:00:00Z +%s 2>/dev/null || date -u -j -f %Y-%m-%dT%H:%M:%SZ 2027-01-02T12:00:00Z +%s)
+# pr <number> <author id> <login> <draft> <fork> <created> <armed> <rollup state> <contexts json>
+pr() {
+  jq -nc --argjson n "$1" --argjson id "$2" --arg l "$3" --argjson d "$4" --argjson f "$5" --arg c "$6" \
+    --argjson a "$7" --arg s "$8" --argjson x "$9" \
+    '{number: $n, isDraft: $d, isCrossRepository: $f, createdAt: $c,
+      autoMergeRequest: (if $a then {enabledAt: $c} else null end), author: {login: $l, databaseId: $id},
+      commits: {nodes: [{commit: {statusCheckRollup: (if $s == "" then null else {state: $s, contexts: {nodes: $x}} end)}}]}}'
+}
+repo() { jq -sc '{data: {repository: {pullRequests: {nodes: .}}}}'; } # stdin: pr lines
+old=2027-01-01T00:00:00Z new=2027-01-02T11:00:00Z
+ok_ctx='[{"__typename":"CheckRun","name":"gate","conclusion":"SUCCESS"}]'
+red_ctx='[{"__typename":"CheckRun","name":"gate","conclusion":"FAILURE"},{"__typename":"CheckRun","name":"lint","conclusion":"CANCELLED"},{"__typename":"StatusContext","context":"ext/ci","state":"ERROR"},{"__typename":"CheckRun","name":"docs","conclusion":"SUCCESS"}]'
+{
+  pr 1 111 op false false "$new" false SUCCESS "$ok_ctx"    # operator, fresh: arm, no line
+  pr 2 111 op false true "$old" false SUCCESS "$ok_ctx"     # operator's FORK: never armed, stuck
+  pr 3 111 op true false "$old" false "" '[]'               # draft: not armed, stuck
+  pr 4 999 someone false false "$old" false SUCCESS "$ok_ctx" # other author: not armed, stuck
+  pr 5 222 bot false false "$new" false FAILURE "$red_ctx"  # allowed bot, red: armed + reported
+  pr 6 222 bot false false "$old" true PENDING '[]'         # armed long ago, never merged
+  pr 7 999 someone false true "$new" false FAILURE "$red_ctx" # a fork's red PR: not ours to report
+} | repo >"$t/fx/kattakath--a.json"
+pr 8 111 op false false "$new" false SUCCESS "$ok_ctx" | repo >"$t/fx/ismailkattakath--b.json"
+printf '# comment\n\ngithub.com/kattakath/a  # trailing\ngithub.com/kattakath/gone\ngithub.com/ismailkattakath/b\n' >"$t/fleet"
+runplan() { # runplan [env...]: run the plan; out in $t/out, GITHUB_OUTPUT in $t/go, rc in $rc
+  : >"$t/go"
+  : >"$t/calls"
+  env T="$t" PATH="$t/bin:$PATH" FLEET_FILE="$t/fleet" OWNERS="kattakath ismailkattakath" ALLOWED_IDS="111 222" \
+    STUCK_HOURS=6 NOW="$NOW" TOKEN_kattakath=tok-k TOKEN_ismailkattakath=tok-i GITHUB_OUTPUT="$t/go" "$@" \
+    bash "$plan" >"$t/out" 2>&1
+  rc=$?
+}
+out() { sed -n "s/^$1=//p" "$t/go"; }
+body() { out report | jq -r --arg r "$1" '.[] | select(.repo == $r) | .body'; }
+runplan
+check "the plan failed on a good fleet" test "$rc" = 0
+check "the armed set is not #1 #5 #6 in a and #8 in b" eq "$(out arm | jq -r '[.[] | "\(.repo)#\(.pr)"] | join(" ")')" "kattakath/a#1 kattakath/a#5 kattakath/a#6 ismailkattakath/b#8"
+check "an arm entry lacks its owner and name" eq "$(out arm | jq -r '.[3] | .owner + " " + .name')" "ismailkattakath b"
+check "a fork PR was armed" eq "$(out arm | jq '[.[] | select(.pr == 2 or .pr == 7)] | length')" 0
+check "a draft was armed" eq "$(out arm | jq '[.[] | select(.pr == 3)] | length')" 0
+check "another author's PR was armed" eq "$(out arm | jq '[.[] | select(.pr == 4)] | length')" 0
+ba=$(body kattakath/a)
+check "the red PR is not reported with every failing check" has "$ba" "- #5 red: gate, lint, ext/ci"
+check "a passing check was reported as failing" eq "$(grep -c 'docs' <<<"$ba")" 0
+check "the fork is not reported as stuck" has "$ba" "- #2 stuck 36h: a fork PR, never auto-armed"
+check "the draft is not reported as stuck" has "$ba" "- #3 stuck 36h: a draft"
+check "another author is not reported as stuck" has "$ba" "- #4 stuck 36h: author someone is not one the steward arms"
+check "an armed, unmerged PR is not reported" has "$ba" "- #6 stuck 36h: armed, but not merged"
+check "a fresh green PR was reported" eq "$(grep -c '#1 ' <<<"$ba")" 0
+check "a fork's red PR was reported as ours to fix" eq "$(grep -c '#7' <<<"$ba")" 0
+check "a repo with lines is not a problem" eq "$(out report | jq -r '.[] | select(.repo == "kattakath/a") | .state')" "problem"
+check "a clear repo is not ok" eq "$(out report | jq -r '.[] | select(.repo == "ismailkattakath/b") | .state + "|" + .body')" "ok|"
+check "an unreadable repo is not a problem" eq "$(out report | jq -r '.[] | select(.repo == "kattakath/gone") | .state + "|" + .body')" "problem|- the PR steward could not read this repo's open PRs"
+check "a repo was queried with another owner's token" eq "$(sort "$t/calls" | tr '\n' ' ')" "ismailkattakath/b tok-i kattakath/a tok-k kattakath/gone tok-k "
+check "the report does not cover every fleet repo" eq "$(out report | jq -r '[.[].repo] | join(" ")')" "kattakath/a kattakath/gone ismailkattakath/b"
+runplan LIST_ONLY=1
+check "LIST_ONLY does not name each owner's repos" eq "$(tr '\n' ' ' <"$t/go")" "repos-kattakath=a,gone repos-ismailkattakath=b "
+check "LIST_ONLY queried GitHub" test ! -s "$t/calls"
+printf 'github.com/kattakath/a\n' >"$t/fleet2"
+runplan LIST_ONLY=1 FLEET_FILE="$t/fleet2"
+check "LIST_ONLY printed an owner with no fleet repo" eq "$(tr '\n' ' ' <"$t/go")" "repos-kattakath=a "
+runplan STUCK_HOURS=48
+check "a PR younger than STUCK_HOURS was reported stuck" eq "$(body kattakath/a | grep -c stuck)" 0
+# Refusals before any query.
+for c in "bad line|github.com/kattakath/a b" "not github.com|gitlab.com/kattakath/a" "unknown owner|github.com/stranger/x" "path traversal|github.com/kattakath/../x" "dot-dot repo|github.com/kattakath/.."; do
+  printf '%s\n' "${c#*|}" >"$t/fleet"
+  runplan
+  check "a fleet list with a ${c%%|*} was accepted" test "$rc" = 1
+  check "a fleet list with a ${c%%|*} was queried" test ! -s "$t/calls"
+done
+printf '# only comments\n\n' >"$t/fleet"
+runplan
+check "an empty fleet list was accepted" test "$rc" = 1
+printf 'github.com/kattakath/a\n' >"$t/fleet"
+runplan ALLOWED_IDS="0 222"
+check "an allowed id of 0 (an unset OPERATOR_ID) was accepted" test "$rc" = 1
+runplan ALLOWED_IDS="op 222"
+check "a login in ALLOWED_IDS was accepted" test "$rc" = 1
+runplan ALLOWED_IDS=" 222"
+check "ALLOWED_IDS with a blank operator did not still arm the bot" eq "$(out arm | jq -r '[.[].pr] | join(" ")')" "5 6"
+
+# ---- Part 3: mutants -------------------------------------------------------------------
+if [ -z "${1:-}" ]; then
+  # mutant <what> <file: wf|plan> <literal text> <replacement> <FAIL text it must produce>
+  mutant() {
+    local src=$wf
+    [ "$2" = plan ] && src=$plan
+    OLD=$3 NEW=$4 awk '{ i = index($0, ENVIRON["OLD"]); if (i) { $0 = substr($0, 1, i - 1) ENVIRON["NEW"] substr($0, i + length(ENVIRON["OLD"])); hit++ } print } END { exit hit != 1 }' \
+      "$src" >"$t/m" || { bad "mutation ($1): text not found exactly once"; return; }
+    local a=$wf b=$plan
+    if [ "$2" = plan ]; then b=$t/m; else a=$t/m; fi
+    if bash "$0" "$a" "$b" 2>/dev/null | grep -qF -- "$5"; then ok; else bad "mutation ($1): the mutant passed"; fi
+  }
+  ymutant() { # ymutant <what> <yq edit> <FAIL text it must produce>
+    "$yq" "$2" "$wf" >"$t/m"
+    if [ "$("$yq" -o=json '.' "$t/m")" = "$("$yq" -o=json '.' "$wf")" ]; then bad "mutation ($1): the yq edit changed nothing"; return; fi
+    if bash "$0" "$t/m" "$plan" 2>/dev/null | grep -qF -- "$3"; then ok; else bad "mutation ($1): the mutant passed"; fi
+  }
+  # shellcheck disable=SC2016 # literal workflow text, jq and yq, not shell
+  {
+    ymutant "push trigger" '.on.push.branches = ["main"]' "FAIL the triggers are not exactly"
+    ymutant "plan writes" '.jobs.plan.permissions.issues = "write"' "FAIL a job other than alarm sets permissions"
+    ymutant "checkout keeps credentials" '.jobs.arm.steps[0].with.persist-credentials = true' "FAIL a checkout fetches a ref or keeps credentials"
+    ymutant "login allowed" '(.jobs.plan.steps[] | select(.id == "plan") | .env.ALLOWED_IDS) = "ismailkattakath 49699333"' "FAIL ALLOWED_IDS is not"
+    ymutant "report token owner-wide" 'del(.jobs.report.steps[] | select(.id == "issues-kattakath") | .with.repositories)' "FAIL an App token is not limited to named repositories"
+    ymutant "plan token minted for no repo" 'del(.jobs.plan.steps[] | select(.id == "read-ismailkattakath") | .if)' "FAIL an owner-wide token step is not skipped"
+    ymutant "fleet step gets the key" '(.jobs.plan.steps[] | select(.id == "fleet") | .env.K) = "${{ secrets.CI_BOT_APP_PRIVATE_KEY }}"' "FAIL the fleet step holds a secret"
+    mutant "list mode prints nothing" plan '[ -z "$names" ] || echo "repos-$o=$names"' '[ -z "$names" ] || echo "repos-$o="' "FAIL LIST_ONLY does not name each owner's repos"
+    ymutant "plan token writes" '(.jobs.plan.steps[] | select(.id == "read-kattakath") | .with.permission-contents) = "write"' "FAIL the plan's tokens are not read-only"
+    ymutant "arm token fleet-wide" 'del(.jobs.arm.steps[] | select(.id == "app-token") | .with.repositories)' "FAIL the arm token is not scoped"
+    ymutant "arm token issues" '(.jobs.arm.steps[] | select(.id == "app-token") | .with.permission-issues) = "write"' "FAIL the arm token is not contents+pull_requests write only"
+    ymutant "no pin-guard" 'del(.jobs.arm.steps[] | select(.id == "pin-guard"))' "FAIL the arm steps are not"
+    ymutant "pin-guard on this repo" 'del(.jobs.arm.steps[] | select(.id == "pin-guard") | .with.repo)' "FAIL pin-guard is not this checkout's"
+    ymutant "dry run disarms" '(.jobs.arm.steps[] | select(.id == "pin-guard") | .with.disarm) = "true"' "FAIL pin-guard disarms in a dry run"
+    ymutant "land ignores pin-guard" '(.jobs.arm.steps[] | select(.id == "land") | .if) = "!inputs.dry-run"' "FAIL land does not wait for pin-guard"
+    ymutant "land in a dry run" '(.jobs.arm.steps[] | select(.id == "land") | .if) = "steps.pin-guard.outputs.allowed == '"'true'"'"' "FAIL land does not wait for pin-guard"
+    ymutant "report in a dry run" 'del(.jobs.report.if)' "FAIL report runs in a dry run"
+    ymutant "report token writes PRs" '(.jobs.report.steps[] | select(.id == "issues-kattakath") | .with.permission-pull-requests) = "write"' "FAIL the report tokens are not issues write only"
+    mutant "fork armed" plan 'and (.isCrossRepository | not) and (.isDraft | not))' 'and (.isDraft | not))' "FAIL a fork PR was armed"
+    mutant "draft armed" plan 'and (.isCrossRepository | not) and (.isDraft | not))' 'and (.isCrossRepository | not))' "FAIL a draft was armed"
+    mutant "any author armed" plan 'arm: (($ids | index($id)) != null and' 'arm: (true and' "FAIL another author's PR was armed"
+    mutant "cancelled not failing" plan '"FAILURE","TIMED_OUT","CANCELLED",' '"FAILURE","TIMED_OUT",' "FAIL the red PR is not reported with every failing check"
+    mutant "statuses ignored" plan 'else select(.state == "FAILURE" or .state == "ERROR") | .context end' 'else empty end' "FAIL the red PR is not reported with every failing check"
+    mutant "fork red reported" plan '((.isCrossRepository | not) and ($roll.state' '((true) and ($roll.state' "FAIL a fork's red PR was reported as ours to fix"
+    mutant "stuck ignores age" plan 'elif $age >= $stuck then' 'elif true then' "FAIL a fresh green PR was reported"
+    mutant "unreadable repo skipped" plan '    report=$(jq -c --arg repo "$r" '"'"'. + [{repo: $repo, state: "problem"' '    true || report=$(jq -c --arg repo "$r" '"'"'. + [{repo: $repo, state: "problem"' "FAIL an unreadable repo is not a problem"
+    mutant "one token for all" plan 'owner=${r%%/*} var="TOKEN_${owner//-/_}"' 'owner=${r%%/*} var="TOKEN_kattakath"' "FAIL a repo was queried with another owner's token"
+    mutant "loose fleet line" plan '^github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$' '^github\.com/([A-Za-z0-9-]+)/(.+)$' "FAIL a fleet list with a bad line was accepted"
+    mutant "any owner" plan 'case " $OWNERS " in *" $o "*) ;; *) bad' 'case " $OWNERS " in *) ;; *) bad' "FAIL a fleet list with a unknown owner was accepted"
+    mutant "empty fleet ok" plan '[ "${#repos[@]}" -gt 0 ] || bad' 'true || bad' "FAIL an empty fleet list was accepted"
+    mutant "dot-dot repo ok" plan '[[ ! $n =~ ^\.+$ ]] || bad' 'true || bad' "FAIL a fleet list with a dot-dot repo was accepted"
+    mutant "zero id ok" plan '&& [ "$id" != 0 ] ||' '||' "FAIL an allowed id of 0"
+  }
+fi
+
+echo "pr-steward: $pass passed, $fail failed"
+[ "$fail" = 0 ]

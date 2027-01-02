@@ -1,0 +1,325 @@
+name: pr-steward
+
+# The fleet's PR steward: no PR waits for a manual merge (operator, 2027-01-02). Every hour
+# it reads every open PR in every repo of kattakath/nix-config's fleet list
+# (.claude/skills/fleet-doctor/fleet-repos.txt, read at run time: one source), then:
+#   - ARMS native auto-merge (squash) on each PR from an allowed author (by numeric id:
+#     the operator, Dependabot, this CI App, the agent-sandbox App) whose head is in the
+#     same repo and which is not a draft, after pin-guard: a third-party pin bump stays
+#     held until its CI vet says CLEAN. A fork's PR is NEVER armed (operator, 2027-01-02).
+#     Arming uses the shared `land` block (one copy, tests/land-cases.sh): a PR that is
+#     already CLEAN is merged pinned to its head commit once its `gate` check passed.
+#   - REPORTS, per repo, one issue-keeper issue "PR steward: PRs that need a fix": each red
+#     same-repo PR with its failing checks (so that repo's project session fixes it), and
+#     each other PR still open after STUCK_HOURS. It closes itself once the repo is clear.
+#   - ALARMS in this repo ("PR steward is failing") when its own run fails.
+# Logic: scripts/pr-steward-plan.sh. Cases and mutants: tests/pr-steward-cases.sh.
+#
+# WHY HERE, AS A SCHEDULED WORKFLOW. Rejected: a cloud scheduled task, or fleet-doctor as a
+# session habit: both arm only while an agent session runs, and neither is code CI can
+# test. Rejected off the shelf: peter-evans/enable-pull-request-automerge (one PR per
+# event), the marketplace "Auto-Merge Pull Request" and gr2m/merge-schedule-action (one
+# repo, label or required-check driven), Mergify/Kodiak/Bulldozer (a hosted third-party App
+# with write access to every fleet repo), Renovate automerge (replaces Dependabot). This
+# composes the pieces already tested here: land, pin-guard and issue-keeper.
+#
+# TOKENS. Every App token names its repositories (zizmor github-app): the plan reads with
+# read-only tokens for the fleet repos, one per owner; each arm job mints a token for ITS
+# repo only (contents + pull_requests write); the report job mints issues write for the
+# fleet repos. No step runs code from a PR: everything is API calls.
+#
+# Dispatch with dry-run: true to see the plan without arming, disarming or reporting.
+
+on:
+  schedule:
+    - cron: "23 * * * *" # off the hour: GitHub delays and drops runs at peak
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Plan only; arm, disarm and report nothing.
+        type: boolean
+        default: false
+
+concurrency:
+  group: pr-steward
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FLEET_OWNERS: kattakath ismailkattakath
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      arm: ${{ steps.plan.outputs.arm }}
+      report: ${{ steps.plan.outputs.report }}
+      repos-kattakath: ${{ steps.fleet.outputs.repos-kattakath }}
+      repos-ismailkattakath: ${{ steps.fleet.outputs.repos-ismailkattakath }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The fleet list first, with the read-only github.token (nix-config is public): the
+      # App tokens below are minted for exactly these repos, never a whole installation.
+      - id: fleet
+        name: Read and check the fleet list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNERS: ${{ env.FLEET_OWNERS }}
+          ALLOWED_IDS: "1"
+        run: |
+          set -euo pipefail
+          gh api repos/kattakath/nix-config/contents/.claude/skills/fleet-doctor/fleet-repos.txt \
+            -H "Accept: application/vnd.github.raw" >"$RUNNER_TEMP/fleet-repos.txt"
+          FLEET_FILE="$RUNNER_TEMP/fleet-repos.txt" LIST_ONLY=1 bash scripts/pr-steward-plan.sh
+
+      # FAIL CLOSED on a missing App key: create-github-app-token v3.5.0 makes private-key
+      # optional and falls back to OIDC when it is empty. Only a boolean reaches the step, so
+      # the key itself is never in its environment. Each token step is skipped for an owner
+      # with no fleet repo: an empty `repositories` would mean the whole installation.
+      - name: Fail closed on a missing App key
+        if: steps.fleet.outputs.repos-kattakath != ''
+        env:
+          HAS_KEY: ${{ secrets.CI_BOT_APP_PRIVATE_KEY != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret CI_BOT_APP_PRIVATE_KEY is empty, so no App token is minted"; exit 1; }'
+
+      - id: read-kattakath
+        if: steps.fleet.outputs.repos-kattakath != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+          owner: kattakath
+          repositories: ${{ steps.fleet.outputs.repos-kattakath }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Fail closed on a missing App key
+        if: steps.fleet.outputs.repos-ismailkattakath != ''
+        env:
+          HAS_KEY: ${{ secrets.CI_BOT_APP_PRIVATE_KEY != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret CI_BOT_APP_PRIVATE_KEY is empty, so no App token is minted"; exit 1; }'
+
+      - id: read-ismailkattakath
+        if: steps.fleet.outputs.repos-ismailkattakath != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+          owner: ismailkattakath
+          repositories: ${{ steps.fleet.outputs.repos-ismailkattakath }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      - id: plan
+        name: Plan (read every open fleet PR)
+        env:
+          TOKEN_kattakath: ${{ steps.read-kattakath.outputs.token }}
+          TOKEN_ismailkattakath: ${{ steps.read-ismailkattakath.outputs.token }}
+          OWNERS: ${{ env.FLEET_OWNERS }}
+          # The operator (org variable), dependabot[bot], ismailkattakath-ci[bot] (this App),
+          # kattakath-agent-sandbox[bot]: numeric ids, never logins (a login can be renamed
+          # and re-registered). An unset OPERATOR_ID leaves three; the script refuses a 0.
+          ALLOWED_IDS: ${{ vars.OPERATOR_ID }} 49699333 325621243 372387695
+          STUCK_HOURS: "6"
+        run: FLEET_FILE="$RUNNER_TEMP/fleet-repos.txt" bash scripts/pr-steward-plan.sh
+
+  arm:
+    name: Arm ${{ matrix.repo }}#${{ matrix.pr }}
+    needs: plan
+    if: needs.plan.outputs.arm != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.arm) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fail closed on a missing App key
+        env:
+          HAS_KEY: ${{ secrets.CI_BOT_APP_PRIVATE_KEY != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret CI_BOT_APP_PRIVATE_KEY is empty, so no App token is minted"; exit 1; }'
+
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+          repositories: ${{ matrix.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # A third-party pin bump is held (and disarmed if armed) until its CI vet is CLEAN.
+      # From this checkout, so the guard is the one this commit tested.
+      - id: pin-guard
+        uses: ./actions/pin-guard
+        with:
+          repo: ${{ matrix.repo }}
+          pr-number: ${{ matrix.pr }}
+          disarm: ${{ inputs.dry-run && 'false' || 'true' }}
+          token: ${{ steps.app-token.outputs.token }}
+
+      - id: land
+        name: Arm or merge this PR
+        if: steps.pin-guard.outputs.allowed == 'true' && !inputs.dry-run
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ matrix.repo }}
+          PR_NUMBER: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          # ONE copy of this block lives in arm-dependabot.yml, auto-merge.yml,
+          # update-flake-lock.yml, bump-repo-entry-rev.yml and pr-steward.yml (step id `land`);
+          # tests/land-cases.sh runs it against a stub gh and fails if they differ.
+          # PR_NUMBER set: that PR only. Empty: sweep every open Dependabot PR.
+          #   in the merge queue / auto-merge armed -> nothing to do
+          #   CLEAN, base has NO merge queue        -> merge now, pinned to the head commit,
+          #                                            only if its `gate` check succeeded
+          #                                            (GitHub refuses to ARM a clean PR:
+          #                                            "Pull request is in clean status")
+          #   anything else (BLOCKED, BEHIND, a queue base, UNSTABLE, HAS_HOOKS) -> arm
+          # Exit 1 after the sweep if any PR could not be armed or merged.
+          # shellcheck disable=SC2016 # GraphQL and jq variables, not shell ones
+          q='query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
+               pullRequests(states: OPEN, first: 100) { nodes {
+                 number isDraft author { login } headRefOid mergeStateStatus
+                 isInMergeQueue isMergeQueueEnabled autoMergeRequest { enabledAt }
+                 commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
+                   nodes { __typename ... on CheckRun { name conclusion } } } } } } } } } } }'
+          # shellcheck disable=SC2016
+          decide='.data.repository.pullRequests.nodes[]
+            | select(if $pr != "" then .number == ($pr | tonumber)
+                     else (.author.login == "dependabot" or .author.login == "app/dependabot") end)
+            | select(.isDraft | not)
+            | (.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // []) as $checks
+            | ([$checks[] | select(.name == "gate" and .conclusion == "SUCCESS")] | length > 0) as $gate
+            | if .isInMergeQueue then "\(.number) queued -"
+              elif .autoMergeRequest != null then "\(.number) armed -"
+              elif .mergeStateStatus == "UNKNOWN" then "\(.number) unknown -"
+              elif (.isMergeQueueEnabled | not) and .mergeStateStatus == "CLEAN" then
+                (if $gate then "\(.number) merge \(.headRefOid)" else "\(.number) wait -" end)
+              else "\(.number) arm -" end'
+          for try in 1 2 3; do # GitHub computes mergeStateStatus lazily: UNKNOWN on first read
+            plan=$(gh api graphql -f query="$q" -F o="${GH_REPO%%/*}" -F n="${GH_REPO#*/}" |
+              jq -r --arg pr "${PR_NUMBER:-}" "$decide")
+            grep -q ' unknown ' <<<"$plan" || break
+            [ "$try" = 3 ] || sleep "${LAND_RETRY_SECONDS:-10}"
+          done
+          [ -n "$plan" ] || { echo "no open PR to land"; exit 0; }
+          failed=0
+          while read -r n action oid; do
+            case "$action" in
+              queued) echo "#$n is in the merge queue" ;;
+              armed) echo "#$n is already armed" ;;
+              wait) echo "::warning::#$n is clean but its gate check has not succeeded; leaving it" ;;
+              merge)
+                echo "merging #$n (clean, no merge queue, gate passed)"
+                gh pr merge --squash --match-head-commit "$oid" "$n" || { echo "::warning::could not merge #$n"; failed=1; } ;;
+              *) # arm, or still unknown after the retries
+                echo "arming #$n"
+                gh pr merge --squash --auto "$n" || { echo "::warning::could not arm #$n"; failed=1; } ;;
+            esac
+          done <<<"$plan"
+          exit "$failed"
+
+  report:
+    needs: plan
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fail closed on a missing App key
+        if: needs.plan.outputs.repos-kattakath != ''
+        env:
+          HAS_KEY: ${{ secrets.CI_BOT_APP_PRIVATE_KEY != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret CI_BOT_APP_PRIVATE_KEY is empty, so no App token is minted"; exit 1; }'
+
+      - id: issues-kattakath
+        if: needs.plan.outputs.repos-kattakath != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+          owner: kattakath
+          repositories: ${{ needs.plan.outputs.repos-kattakath }}
+          permission-issues: write
+
+      - name: Fail closed on a missing App key
+        if: needs.plan.outputs.repos-ismailkattakath != ''
+        env:
+          HAS_KEY: ${{ secrets.CI_BOT_APP_PRIVATE_KEY != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret CI_BOT_APP_PRIVATE_KEY is empty, so no App token is minted"; exit 1; }'
+
+      - id: issues-ismailkattakath
+        if: needs.plan.outputs.repos-ismailkattakath != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.CI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
+          owner: ismailkattakath
+          repositories: ${{ needs.plan.outputs.repos-ismailkattakath }}
+          permission-issues: write
+
+      # One issue per repo, kept by the same script as the issue-keeper action (one copy).
+      - name: Keep each repo's steward issue in step
+        env:
+          REPORT: ${{ needs.plan.outputs.report }}
+          TOKEN_kattakath: ${{ steps.issues-kattakath.outputs.token }}
+          TOKEN_ismailkattakath: ${{ steps.issues-ismailkattakath.outputs.token }}
+          ASSIGNEE_ID: ${{ vars.OPERATOR_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS=$'\t' read -r repo state body64; do
+            owner=${repo%%/*} var="TOKEN_${owner//-/_}"
+            body=$(base64 -d <<<"$body64")
+            GH_REPO=$repo GH_TOKEN=${!var} TITLE="PR steward: PRs that need a fix" STATE=$state \
+              BODY=$body DETAILS="Kept by $RUN_URL (kattakath/.github pr-steward.yml). Fix each red PR on its branch; the steward arms it once green." \
+              bash actions/issue-keeper/issue-keeper.sh || { echo "::warning::$repo: could not keep its issue"; failed=1; }
+          done < <(jq -r '.[] | [.repo, .state, (.body | @base64)] | @tsv' <<<"$REPORT")
+          exit "$failed"
+
+  alarm:
+    needs: [plan, arm, report]
+    if: ${{ !cancelled() && !inputs.dry-run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: verdict
+        env:
+          RESULTS: ${{ needs.plan.result }} ${{ needs.arm.result }} ${{ needs.report.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          state=ok
+          for r in $RESULTS; do case "$r" in success | skipped) ;; *) state=problem ;; esac; done
+          echo "state=$state" >>"$GITHUB_OUTPUT"
+          echo "body=The PR steward's last run did not finish (plan/arm/report: $RESULTS): $RUN_URL" >>"$GITHUB_OUTPUT"
+      - uses: ./actions/issue-keeper
+        with:
+          title: PR steward is failing
+          state: ${{ steps.verdict.outputs.state }}
+          body: ${{ steps.verdict.outputs.state == 'problem' && steps.verdict.outputs.body || '' }}
+          assignee-id: ${{ vars.OPERATOR_ID }}

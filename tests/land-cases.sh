@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The `land` step of arm-dependabot.yml, auto-merge.yml, update-flake-lock.yml and
-# bump-repo-entry-rev.yml against a stub gh, plus mutation checks. The block is extracted
-# from the workflow YAML with yq, so the cases test the code that runs, and the four must
-# carry the SAME block (one copy, four homes).
+# The `land` step of arm-dependabot.yml, auto-merge.yml, update-flake-lock.yml,
+# bump-repo-entry-rev.yml and pr-steward.yml against a stub gh, plus mutation checks. The block is extracted
+# from the workflow YAML with yq, so the cases test the code that runs, and the five must
+# carry the SAME block (one copy, five homes).
 #
 # WHY NOT ONE actions/land COMPOSITE (fleet audit nw-NEW-18, rejected). A reusable workflow
 # resolves `uses: ./actions/land` against the CALLER's checkout, where no such action
-# exists, so the four homes would call it as kattakath/.github/actions/land@<sha>. That pin
+# exists, so the five homes would call it as kattakath/.github/actions/land@<sha>. That pin
 # points at this repo's own past, so every change to the block needs a second commit to move
 # the pin, which a SHA-pinned self-reference cannot do inside one release. Parity checked
 # here keeps one source without that lag. Precedent: actions/pin-guard pays exactly that
@@ -41,7 +41,7 @@ else
   block="$t/land.sh"
   extract "$wf/arm-dependabot.yml" >"$block"
   check "no land block in arm-dependabot.yml" test -s "$block"
-  homes="arm-dependabot auto-merge update-flake-lock bump-repo-entry-rev"
+  homes="arm-dependabot auto-merge update-flake-lock bump-repo-entry-rev pr-steward"
   for other in $homes; do
     extract "$wf/$other.yml" >"$t/land-$other.sh"
     check "$other.yml carries a different land block from arm-dependabot.yml" cmp -s "$block" "$t/land-$other.sh"

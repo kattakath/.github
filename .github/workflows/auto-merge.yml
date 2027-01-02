@@ -3,8 +3,10 @@ name: auto-merge
 # Reusable: arms squash auto-merge on a same-repo, non-draft PR AUTHORED BY THE OPERATOR,
 # unless it bumps a third-party pin (actions/pin-guard: a human merges those).
 # With a merge queue on, "auto-merge" means "add to the queue once `gate` is green";
-# without one, it merges. Anyone else's PR (a fork, a bot such as the agent-sandbox App,
-# a collaborator) is never armed: a maintainer reviews it, then queues or merges it.
+# without one, it merges. Anyone else's PR is never armed HERE. This repo's hourly
+# pr-steward.yml arms the same-repo PRs of Dependabot, the CI App and the agent-sandbox App
+# across the fleet (operator, 2027-01-02: no PR waits for a manual merge). A fork's PR is
+# armed by neither.
 #
 # WHY THE OPERATOR GATE. Without it, any same-repo PR merged itself on green CI with no
 # review, including one opened by an agent sandbox's App (kattakath/nix-apify#7, armed on
@@ -115,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           # ONE copy of this block lives in arm-dependabot.yml, auto-merge.yml,
-          # update-flake-lock.yml and bump-repo-entry-rev.yml (step id `land`);
+          # update-flake-lock.yml, bump-repo-entry-rev.yml and pr-steward.yml (step id `land`);
           # tests/land-cases.sh runs it against a stub gh and fails if they differ.
           # PR_NUMBER set: that PR only. Empty: sweep every open Dependabot PR.
           #   in the merge queue / auto-merge armed -> nothing to do

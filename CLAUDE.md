@@ -9,7 +9,7 @@ here reaches the fleet only through a release. The map is in [README.md](README.
 - **Release what callers get.** A change to `actions/` or to any `workflow_call` workflow
   needs a `VERSION` bump in the same push. `actions/check-version` fails CI without one.
   `release.yml` tags it once `ci` passes on `main`.
-- **One `land` block, four homes.** The `land` step is byte-identical in every workflow that
+- **One `land` block, five homes.** The `land` step is byte-identical in every workflow that
   has one. `tests/land-cases.sh` fails if they differ, or if a new copy is not on its list.
 - **Every guard has a case, and every case has a mutant.** The `tests/*-cases.sh` suites run
   scripts and extracted `run:` blocks against stubs, and each one removes a guard to prove a
@@ -27,5 +27,5 @@ here reaches the fleet only through a release. The map is in [README.md](README.
 - `shellcheck scripts/*.sh actions/*/*.sh tests/*.sh`
 - `bash tests/<suite>-cases.sh` for each suite you touched. A yq v4 binary is needed for
   `land-cases`, `pre-land-cases`, `flake-lock-lanes-cases`, `flake-lock-ref-cases`, `pin-guard-cases`,
-  `app-key-cases`, `lego-reusables-cases` and `plugin-ci-cases`.
+  `app-key-cases`, `lego-reusables-cases`, `plugin-ci-cases` and `pr-steward-cases`.
 - `actionlint` and `zizmor --offline .github/workflows/`
