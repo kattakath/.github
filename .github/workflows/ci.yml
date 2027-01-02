@@ -113,6 +113,9 @@ jobs:
       # update-flake-lock.yml's two-lane inputs: defaults keep the one-lane job, and the
       # input list honours include and exclude, against a fixture flake.lock.
       - run: bash tests/flake-lock-lanes-cases.sh
+      # update-flake-lock.yml's `ref` input: unset keeps the trigger-commit checkout; set, it
+      # checks out that branch's head, and a detached (sha) checkout is refused before the bump.
+      - run: bash tests/flake-lock-ref-cases.sh
       # scripts/apply-ruleset.sh against a stub gh: a failed write must stop the run.
       - run: bash tests/apply-ruleset-cases.sh
       # scripts/new-repo.sh against stub gh/nix/git push: check before create, then resume.

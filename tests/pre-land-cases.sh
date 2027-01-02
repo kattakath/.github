@@ -40,7 +40,7 @@ if [ -z "${1:-}" ]; then
       "inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''"
     check "the pre-land step is not right between update and land" eq \
       "$("$yq" '[.jobs.lockfile.steps[].id | select(. != null)] | join(" ")' "$wf")" \
-      "app-token updatable-inputs update pre-land land"
+      "app-token ref-check updatable-inputs update pre-land land"
     check "a step other than pre-land reads a new input" eq \
       "$("$yq" '[.jobs.lockfile.steps[] | select(.id != "pre-land") | .. | select(tag == "!!str") | select(test("inputs\.(pre-land|runs-on)"))] | length' "$wf")" 0
   }

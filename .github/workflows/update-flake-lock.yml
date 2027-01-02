@@ -31,6 +31,7 @@ name: update-flake-lock
 #         # runs-on: ubuntu-24.04-arm          # a flake with aarch64-linux outputs only
 #         # pre-land-run: nix run .#some-sync  # a follow-up commit on the bump branch
 #         # pre-land-commit-msg: "pkgs: follow the bumped input"
+#         # ref: main                           # bump the branch's CURRENT head, not the trigger sha
 #       secrets:
 #         app-private-key: ${{ secrets.CI_BOT_APP_PRIVATE_KEY }}
 #         # hc-ping-key: ${{ secrets.HC_PING_KEY }}
@@ -140,6 +141,14 @@ on:
         type: string
         required: false
         default: "flake.lock: follow-up from the pre-land command"
+      ref:
+        description: >-
+          Branch to check out and base the bump on, at its current head; the PR targets it.
+          Empty (the default): the caller's trigger commit, exactly as before. A branch, not
+          a sha: create-pull-request refuses a detached checkout without a base.
+        type: string
+        required: false
+        default: ""
     secrets:
       app-private-key:
         description: The CI App's private key.
@@ -177,10 +186,33 @@ jobs:
       # persist-credentials: false is safe here: create-pull-request (inside
       # update-flake-lock, v8.1.1) writes its own auth header from its `token` input before
       # it pushes (src/create-pull-request.ts "Configure auth" -> configureToken).
+      # `ref`: empty keeps checkout's own default (the trigger commit), so a caller that does
+      # not set it gets the job it had. Set, checkout fetches that branch's CURRENT head: a
+      # caller that first waited for an earlier bump PR to merge (nix-config's lego-bump)
+      # then locks against main as it is now, not the stale trigger sha.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      # create-pull-request (v8.1.1, inside update-flake-lock) takes the PR base from the
+      # checked-out BRANCH, and throws on a detached HEAD with no `base` input
+      # (src/create-pull-request.ts "checked out on a commit"). Refuse that here, before the
+      # bump, instead of after it. The log line shows the head this run bumps.
+      - id: ref-check
+        name: The ref is a branch
+        if: inputs.ref != ''
+        env:
+          REF: ${{ inputs.ref }}
+          TRIGGER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! branch=$(git symbolic-ref -q --short HEAD); then
+            echo "::error::ref '$REF' checked out a commit, not a branch; create-pull-request needs a branch to base the PR on"
+            exit 1
+          fi
+          echo "ref: on $branch at $(git rev-parse HEAD) (trigger sha $TRIGGER_SHA)"
 
       # access-tokens: `nix flake update` re-resolves every unpinned github: input through
       # the GitHub REST API; anonymous calls share 60/hr across the runner IP pool, an
