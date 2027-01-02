@@ -1,0 +1,129 @@
+name: plugin-ci
+
+# Reusable: the two plugin-marketplace checks a Nix sandbox cannot run, for a lego that ships
+# Claude Code plugins (kattakath/nix-browser, kattakath/nix-torrent; kattakath/skills later).
+# The sandbox-safe checks (plugin shape, in-tree deps) stay in each lego's `nix flake check`
+# through plugin-lib's `lib.pluginChecks`, their one home; they are NOT repeated here.
+#
+#   validate      Anthropic's validate-plugins action: `claude plugin validate` plus the
+#                 policy invariants I1-I11. Needs npm and the network, so no sandbox.
+#   version-bump  plugin-lib's `plugin-checks version-bump`: every plugin changed since the
+#                 base must raise its version. Needs git history, so no sandbox.
+#
+# Call it from the lego's CI and list both jobs in its `gate` (both always run):
+#
+#   plugin-ci:
+#     uses: kattakath/.github/.github/workflows/plugin-ci.yml@<sha> # vX.Y.Z
+#     # with:                 # only when the marketplace is not at the repo root
+#     #   root: .
+#     #   marketplace-path: .claude-plugin/marketplace.json
+#
+# No secrets, and the caller grants `contents: read` only.
+#
+# THE TWO PINS LIVE HERE, ONCE (the workflow-level `env` below); a caller never carries a copy,
+# and there is no input to override them.
+#   CLAUDE_CLI_VERSION  is PINNED, never "latest". "latest" imported an upstream policy change
+#                       unannounced on 2026-10-02 and broke every open kattakath/skills PR at once
+#                       (a new reserved-name rule rejected `claude-code-nix`). Raise it on a
+#                       change of its own, so a new validator rule shows up as one red run, not
+#                       every caller's. Started at the value of skills' .github/claude-cli-version.
+#   PLUGIN_LIB_REV      the kattakath/plugin-lib commit whose `plugin-checks` app runs; a full
+#                       SHA whose plugin-lib CI passed. Bumped like any pin.
+# tests/plugin-ci-cases.sh checks both shapes and the base choice below.
+
+on:
+  workflow_call:
+    inputs:
+      root:
+        description: The marketplace repo root, relative to the checkout (holds plugins/).
+        type: string
+        default: "."
+      marketplace-path:
+        description: The marketplace file, relative to the checkout.
+        type: string
+        default: .claude-plugin/marketplace.json
+
+permissions:
+  contents: read
+
+env:
+  CLAUDE_CLI_VERSION: 2.1.332
+  PLUGIN_LIB_REV: 183f335b1819bed325d80366eee57ae562ee4a28
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Claude CLI pin
+        id: cli
+        run: |
+          [[ "$CLAUDE_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::CLAUDE_CLI_VERSION is not X.Y.Z: '$CLAUDE_CLI_VERSION'"; exit 1; }
+          echo "version=$CLAUDE_CLI_VERSION" >>"$GITHUB_OUTPUT"
+
+      - name: Validate marketplace and plugins
+        uses: anthropics/claude-plugins-community/.github/actions/validate-plugins@a727be1c7bd6064419b6f60d71993a19198adc17
+        with:
+          marketplace-path: ${{ inputs.marketplace-path }}
+          # See the header: pinned on purpose, in this file only.
+          claude-cli-version: ${{ steps.cli.outputs.version }}
+
+  version-bump:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The base every changed plugin is compared against (skills' validate.yml precedent):
+      #   pull_request  origin/<base_ref>: the target branch (a PR's `before` is its previous
+      #                 head, which would weaken the check)
+      #   merge_group   the group's base commit
+      #   push          `event.before`, the tip the branch held before; all zeros (a new
+      #                 branch) has no base, so the check is skipped with a notice
+      #   anything else skipped with a notice (a dispatch has no "before")
+      - id: base
+        name: Pick the diff base
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          base=
+          case "$EVENT" in
+            pull_request) base="origin/$BASE_REF" ;;
+            merge_group) base="$MG_BASE" ;;
+            push)
+              if [[ "$BEFORE" =~ ^0+$ ]]; then
+                echo "::notice::push created the branch (event.before is all zeros): no base, version-bump skipped"
+              else
+                base="$BEFORE"
+              fi ;;
+            *) echo "::notice::event '$EVENT' has no diff base: version-bump skipped" ;;
+          esac
+          if [ -n "$base" ] && [ "$base" = "origin/" ]; then echo "::error::pull_request without a base_ref"; exit 1; fi
+          if [ "$EVENT" = merge_group ] && ! [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::merge_group without a base_sha"; exit 1; fi
+          echo "base=$base" >>"$GITHUB_OUTPUT"
+
+      - if: steps.base.outputs.base != ''
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Every changed plugin raised its version
+        if: steps.base.outputs.base != ''
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+          ROOT: ${{ inputs.root }}
+        run: nix run "github:kattakath/plugin-lib/$PLUGIN_LIB_REV#plugin-checks" -- version-bump --root "$ROOT" "$BASE"

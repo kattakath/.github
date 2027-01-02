@@ -126,6 +126,9 @@ jobs:
       # promote-stable.yml and lego-dispatch.yml: mint only on a push to main (or a .github
       # test), refuse a bad input-name or target-repo before minting, one-repo tokens.
       - run: bash tests/lego-reusables-cases.sh
+      # plugin-ci.yml: one home per pin (CLI, plugin-lib), the two-input surface, contents:
+      # read, and the version-bump diff base per event.
+      - run: bash tests/plugin-ci-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper
