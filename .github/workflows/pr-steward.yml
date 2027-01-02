@@ -187,6 +187,13 @@ jobs:
           permission-contents: read
           permission-pull-requests: read
 
+      # An empty secret (not shared with this repo) would leave every vetted pin `pending`
+      # in silence: fail the job, so the steward's alarm issue says so.
+      - name: Fail closed on a missing Claude token
+        env:
+          HAS_CLAUDE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: '[ "$HAS_CLAUDE" = true ] || { echo "::error::secret CLAUDE_CODE_OAUTH_TOKEN is empty here (is the org secret shared with this repo?), so no pin can be vetted"; exit 1; }'
+
       # PINNED, never "latest" (plugin-ci.yml's reason). Raise it on a change of its own.
       - name: Install the Claude CLI
         env:

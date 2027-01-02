@@ -71,7 +71,13 @@ check "report runs in a dry run" eq "$(y '.jobs.report.if')" "\${{ !cancelled() 
 check "the vet job mints a token that can write" eq \
   "$(y '[.jobs.vet.steps[] | select(.uses // "" | test("create-github-app-token")) | .with | to_entries[] | select(.key | test("^permission-")) | .value] | unique | join(" ")')" "read"
 check "the Claude secret reaches a step other than vet" eq \
-  "$(y '[.jobs[] as $j | $j.steps[] | select((.env // {}) | tostring | test("CLAUDE_CODE_OAUTH_TOKEN")) | .id // .name] | join(" ")')" "vet"
+  "$(y '[.jobs[] as $j | $j.steps[] | select([(.env // {})[] | tostring | test("secrets\\.CLAUDE_CODE_OAUTH_TOKEN *}}")] | any) | .id // .name] | join(" ")')" "vet"
+# ...and the vet job fails (so the alarm fires) when that secret is empty, before the CLI.
+check "the vet job does not fail closed on an empty Claude token before the CLI" has \
+  "$(y '[.jobs.vet.steps[] | .name // .id] | join(" | ")')" \
+  "Fail closed on a missing Claude token | Install the Claude CLI | Vet each PR's third-party pins"
+check "the Claude token check does not test the secret" eq \
+  "$(y '.jobs.vet.steps[] | select(.name == "Fail closed on a missing Claude token") | .env.HAS_CLAUDE')" "\${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}"
 check "the vet job sets permissions or env beyond contents read" eq "$(y '(.jobs.vet.permissions // {}) | length')" 0
 check "the vet's bot id is not the CI App's" eq "$(y '.jobs.vet.steps[] | select(.id == "vet") | .env.VET_BOT_ID')" "325621243"
 check "pin-guard does not honour only the CI App's vet" eq "$(y '.jobs.arm.steps[] | select(.id == "pin-guard") | .with.vet-bot-id')" "325621243"
@@ -303,6 +309,8 @@ if [ -z "${1:-}" ]; then
     mutant "bound ignores the head" wf '[ "$head" = "$vhead" ] && ' '' "FAIL bound passed a PR whose head moved"
     mutant "bound ignores the queue" wf '{ [ "$queue" = true ] || [ "$mss" = CLEAN ]; }' 'true' "FAIL bound passed a vetted PR that would arm plain auto-merge"
     mutant "bound without a vet" wf 'if [ -n "$vhead" ] && ' 'if ' "FAIL bound passed when neither head could be read"
+    ymutant "no Claude token check" 'del(.jobs.vet.steps[] | select(.name == "Fail closed on a missing Claude token"))' "FAIL the vet job does not fail closed on an empty Claude token"
+    ymutant "Claude token check on another secret" '(.jobs.vet.steps[] | select(.name == "Fail closed on a missing Claude token") | .env.HAS_CLAUDE) = "true"' "FAIL the Claude token check does not test the secret"
     ymutant "alarm ignores vet" '.jobs.alarm.needs = ["plan", "arm", "report"]' "FAIL alarm does not watch the vet job"
     ymutant "report token writes PRs" '(.jobs.report.steps[] | select(.id == "issues-kattakath") | .with.permission-pull-requests) = "write"' "FAIL the report tokens are not issues write only"
     mutant "fork armed" plan 'and (.isCrossRepository == false) and (.isDraft == false))' 'and (.isDraft == false))' "FAIL a fork PR was armed"
