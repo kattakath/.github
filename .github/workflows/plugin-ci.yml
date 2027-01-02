@@ -35,7 +35,7 @@ on:
   workflow_call:
     inputs:
       root:
-        description: The marketplace repo root, relative to the checkout (holds plugins/).
+        description: The marketplace root (holds plugins/ and .claude-plugin/), relative to the checkout; must be a git top level.
         type: string
         default: "."
       marketplace-path:
@@ -117,6 +117,21 @@ jobs:
           if [ -n "$base" ] && [ "$base" = "origin/" ]; then echo "::error::pull_request without a base_ref"; exit 1; fi
           if [ "$EVENT" = merge_group ] && ! [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::merge_group without a base_sha"; exit 1; fi
           echo "base=$base" >>"$GITHUB_OUTPUT"
+
+      # plugin-lib's version-bump reads `<ref>:plugins/<name>/...` and `git diff --name-only`
+      # paths, both relative to the repository TOP LEVEL. From a subdirectory root every
+      # plugin reads as absent and the check passes having checked nothing, so refuse it.
+      - name: The root is a repository top level
+        if: steps.base.outputs.base != ''
+        env:
+          ROOT: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          prefix=$(git -C "$ROOT" rev-parse --show-prefix)
+          if [ -n "$prefix" ]; then
+            echo "::error::root '$ROOT' is the subdirectory '$prefix' of its repository; version-bump would check nothing there. Use a repository top level."
+            exit 1
+          fi
 
       - if: steps.base.outputs.base != ''
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1

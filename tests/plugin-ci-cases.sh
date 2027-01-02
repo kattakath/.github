@@ -61,8 +61,11 @@ nl=$'\n'
   check "the version-bump run does not use PLUGIN_LIB_REV and the base output" eq \
     "$("$yq" '.jobs.version-bump.steps[] | select(.name == "Every changed plugin raised its version") | [.run, .env.BASE] | join(" | ")' "$f")" \
     'nix run "github:kattakath/plugin-lib/$PLUGIN_LIB_REV#plugin-checks" -- version-bump --root "$ROOT" "$BASE" | ${{ steps.base.outputs.base }}'
-  check "both version-bump steps are not skipped on an empty base" eq \
-    "$("$yq" '[.jobs.version-bump.steps[] | select(.if == "steps.base.outputs.base != '"''"'")] | length' "$f")" 2
+  check "the three version-bump steps are not skipped on an empty base" eq \
+    "$("$yq" '[.jobs.version-bump.steps[] | select(.if == "steps.base.outputs.base != '"''"'")] | length' "$f")" 3
+  check "the steps are not base, root check, nix, then the check" eq \
+    "$("$yq" '[.jobs.version-bump.steps[1:] [] | (.id // .name // .uses)] | join("|")' "$f" | sed 's/@[^|]*//')" \
+    "base|The root is a repository top level|cachix/install-nix-action|Every changed plugin raised its version"
   check "a run block interpolates \${{ }} (inputs go by env)" eq \
     "$("$yq" '[.jobs[].steps[].run // "" | select(test("[$][{][{]"))] | length' "$f")" 0
   check "a checkout persists credentials" eq \
@@ -105,6 +108,20 @@ check "a skip has no notice" grep -qF '::notice::' "$t/log"
 run_base pass "" "push of a new branch (zeros) skips, with a notice" EVENT=push BEFORE="$z" BASE_REF= MG_BASE=
 check "the new-branch skip has no all-zeros notice" grep -qF '::notice::push created the branch' "$t/log"
 
+"$yq" '.jobs.version-bump.steps[] | select(.name == "The root is a repository top level") | .run' "$f" >"$t/root.sh"
+check "no root-check block" test -s "$t/root.sh"
+g="$t/repo"
+mkdir -p "$g/sub"
+git -C "$g" init -q
+run_root() { # run_root <want pass|fail> <name> <ROOT>
+  local got=fail
+  if (cd "$g" && env -i PATH="$PATH" HOME="$t" ROOT="$3" bash "$t/root.sh" >"$t/log" 2>&1); then got=pass; fi
+  if [ "$got" = "$1" ]; then ok; else bad "$2: want $1, got $got"; sed 's/^/  | /' "$t/log"; fi
+}
+run_root pass "root . (the top level)" .
+run_root fail "root sub (a subdirectory)" sub
+run_root fail "root outside any repository" /
+
 run_cli() { # run_cli <want pass|fail> <name> <version>
   local got=fail
   if env -i PATH="$PATH" GITHUB_OUTPUT="$t/out" CLAUDE_CLI_VERSION="$3" bash "$t/cli.sh" >/dev/null 2>&1; then got=pass; fi
@@ -146,7 +163,8 @@ if [ -z "${PLUGIN_CI_MUTANT:-}" ]; then
     mutant "workflow permissions widened" '=  contents: read' '  contents: write' 'FAIL workflow permissions are not contents: read'
     mutant "job permissions widened" '=    permissions:' "    permissions:${nl}      pull-requests: write" 'job permissions are not contents: read'
     mutant "a checkout persists credentials" '=          persist-credentials: false' '          persist-credentials: true' 'FAIL a checkout persists credentials'
-    mutant "version-bump step runs on an empty base" '=        if: steps.base.outputs.base != '"''"'' '        if: always()' 'FAIL both version-bump steps are not skipped'
+    mutant "subdirectory root accepted" 'if [ -n "$prefix" ]; then' 'if false; then' 'FAIL root sub (a subdirectory)'
+    mutant "version-bump step runs on an empty base" '=        if: steps.base.outputs.base != '"''"'' '        if: always()' 'FAIL the three version-bump steps are not skipped'
   }
 fi
 
