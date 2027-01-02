@@ -25,9 +25,12 @@
 #   binds to the content it read.
 #   a verdict the CI App already recorded for THIS head (a PR comment by VET_BOT_ID that
 #   starts with the marker below) is reused, so the agent runs once per head.
-#   Residual: the agent's Read tool can read /proc, so what it sees (the step's read-only
-#   tokens included) reaches the model provider. Nothing it writes reaches GitHub except one
-#   of the fixed category names, and the tokens it could see cannot write.
+#   Residual: the agent's Read tool can read /proc, so what it sees reaches the model
+#   provider: the step's GitHub tokens (read-only, expiring within the hour) and the
+#   CLAUDE_CODE_OAUTH_TOKEN (long-lived, but issued by that same provider). Nothing it writes
+#   reaches GitHub except one of the fixed category names.
+#   An agent HOLD is recorded and reused for that head (the agent is not deterministic; it
+#   fails closed): a push, or deleting the pin-vet comment, asks again.
 #
 # Env: REPO=owner/name PR=n GH_TOKEN (read) FLEET_OWNERS VET_BOT_ID [DIFF_CAP=300000]
 #      [AGENT_CMD: reads the prompt on stdin, prints the schema JSON; default the Claude CLI]
@@ -233,7 +236,7 @@ Otherwise answer CLEAN. Reply with the JSON schema only."
   # ONLY the CLI's schema-validated `structured_output`, and only an exact enum pair: no
   # fallback to the free-text `.result`, whose words an injected agent controls.
   v=$(jq -r --arg c "$cats" '.structured_output | select(type == "object")
-      | select((.verdict == "CLEAN" or .verdict == "HOLD") and (.category as $k | $c | split(" ") | index($k)))
+      | select((.verdict == "CLEAN" or .verdict == "HOLD") and (.category | type == "string") and (.category as $k | $c | split(" ") | index($k)))
       | "\(.verdict) \(.category)"' <<<"$out" 2>/dev/null | head -1 || true)
   case "$v" in
     "CLEAN none") ;;
@@ -247,6 +250,8 @@ if [ "${#reasons[@]}" -gt 0 ]; then emit hold; fi
 if [ "${#soft[@]}" -gt 0 ]; then reasons=("${soft[@]}"); emit pending; fi
 if [ "$nagent" -gt 0 ]; then
   reasons=("every third-party pin fast-forwards its source, and the agent found nothing")
+elif [ "${#agent[@]}" -gt 0 ]; then
+  reasons=("every third-party pin fast-forwards its source (Nix inputs: mechanical check and CI only)")
 else
   reasons=("the PR only drops third-party pins")
 fi

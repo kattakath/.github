@@ -152,6 +152,9 @@ check "a category outside the enum reached the reasons" eval '! grep -q leaked "
 fresh
 FAKE_AGENT=$T/agent-enum FAKE_DIFF=$T/d run "a verdict outside the enum" pending
 fresh
+echo '{"structured_output":{"verdict":"CLEAN","category":["none","credential-access"]}}' >"$T/agent-array"
+FAKE_AGENT=$T/agent-array FAKE_DIFF=$T/d run "a category that is an array" pending
+fresh
 echo '{"structured_output":{"verdict":"CLEAN","category":"network-exfiltration"}}' >"$T/agent-cleancat"
 FAKE_AGENT=$T/agent-cleancat FAKE_DIFF=$T/d run "a CLEAN that names a finding" hold
 fresh
@@ -359,6 +362,7 @@ SED
   mutant "an unreadable lock passes" 's/    soft "$f could not be compared"/    :/' 'FAIL a lock that cannot be read at the head'
   mutant "free text is parsed" "s/jq -r --arg c \"\$cats\" '.structured_output | select/jq -r --arg c \"\$cats\" '(.structured_output \/\/ (.result | fromjson?) \/\/ .) | select/" 'FAIL a bare-JSON answer'
   mutant "any category is echoed" 's/ and (.category as $k | $c | split(" ") | index($k)))/ and (.category | type == "string"))/' 'FAIL a HOLD with a category outside the enum'
+  mutant "an array category" 's/ and (.category | type == "string") and / and /' 'FAIL a category that is an array'
   mutant "a FlakeHub timeout holds" 's/\[ -n "$fh" \] ||/true ||/' 'FAIL FlakeHub gives no rev'
   mutant "an unreadable compare holds" 's/^    "") soft "${what#-}: $src could not be compared" ;;//' 'FAIL a compare that cannot be read'
   mutant "long lines pass" 's/^  \[ "$(awk/  true || [ "$(awk/' 'FAIL a diff with a line over 2000 characters'
