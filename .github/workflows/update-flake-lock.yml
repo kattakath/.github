@@ -47,16 +47,15 @@ name: update-flake-lock
 # the three differ), run for this one PR. Squash only: the shared ruleset allows no other
 # merge method, so there is no merge-method input.
 #
-# WHY THE PRE-LAND HOOK LIVES HERE, BEFORE `land`: a follow-up commit pushed by a job AFTER
-# this one loses a race. `land` arms the PR, the cheap checks pass, the PR enters the merge
-# queue, and GitHub then refuses any push to its branch (GH006; measured in nix-config run
-# 52404729504). So `pre-land-run` runs on the PR's head branch inside this job, and its commit
-# is pushed with the App token (a GITHUB_TOKEN push starts no runs) before `land` arms
-# anything. The token goes on each git command as a header, never into .git/config
-# (zizmor's artipacked check). The caller's command runs in its own step, whose environment
-# never held the App token, and nix.conf carries only the read-only github.token: hardening,
-# not a boundary (the pre-land steps' comment names what is still open).
-# Unset (the default), the three pre-land steps are skipped and the job is the one without it
+# WHY THE PRE-LAND HOOK LIVES HERE, BEFORE `land`: a follow-up commit pushed by a workflow
+# AFTER this one loses a race. `land` arms the PR, the cheap checks pass, the PR enters the
+# merge queue, and GitHub then refuses any push to its branch (GH006; measured in nix-config
+# run 52404729504). So three jobs: `lockfile` bumps and opens the PR; `pre-land` runs the
+# caller's command on the PR's head branch WITHOUT the App token (the job's comment says
+# why); `finish` applies its change, pushes it with the App token (a GITHUB_TOKEN push starts
+# no runs), and only then arms the PR. The token goes on each git command as a header, never
+# into .git/config (zizmor's artipacked check), and nix.conf carries only the read-only
+# github.token. Unset (the default), `pre-land` is skipped and `finish` only lands
 # (tests/pre-land-cases.sh).
 #
 # TWO LANES FROM ONE CALLER: a repo that routes some inputs (third-party pins, bumped by a
@@ -170,6 +169,8 @@ jobs:
   lockfile:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 15
+    outputs:
+      pr-number: ${{ steps.update.outputs.pull-request-number }}
     steps:
       # FAIL CLOSED on a missing App key: create-github-app-token v3.5.0 makes private-key
       # optional and falls back to OIDC when it is empty. Only a boolean reaches the step, so
@@ -263,84 +264,147 @@ jobs:
           pr-labels: ${{ inputs.pr-labels }}
           commit-msg: ${{ inputs.commit-msg }}
 
-      # Before `land`, so the push lands while the branch can still take one (header, WHY THE
-      # PRE-LAND HOOK). create-pull-request restores the original checkout after it pushes,
-      # so the PR's head branch is fetched and checked out here, by the name the PR reports.
-      #
-      # THREE STEPS, so the caller's command runs in a step whose environment never held the
-      # App token: with one step, `env -u GH_TOKEN` hid it from the command's own environment
-      # but not from its parent's (/proc/$PPID/environ, same user). The token is in the fetch
-      # and push steps only, as a per-command git header (argv, never .git/config).
-      # HARDENING, NOT A BOUNDARY. The command shares this job, so it can still plant something
-      # a later token-holding step runs or exposes: a .git hook or core.fsmonitor (git in the
-      # push step), a GITHUB_ENV/GITHUB_PATH/BASH_ENV entry, a process that outlives its step
-      # and reads the push's argv; and every step has passwordless sudo. Closing those needs
-      # the command in a job of its own, without the token.
-      - id: pre-land-fetch
-        name: Check out the bump PR's branch for the pre-land command
-        if: inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''
+  # THE CALLER'S COMMAND RUNS IN A JOB OF ITS OWN, WITHOUT THE APP TOKEN. In a job that
+  # held the token, the command could plant something a later token-holding step runs or
+  # exposes (a .git hook, core.fsmonitor, a GITHUB_ENV/GITHUB_PATH/BASH_ENV entry, a process
+  # that outlives its step), and every step has passwordless sudo. A hosted runner gives each
+  # job a fresh VM, so none of that reaches `finish`. This job holds only the read-only
+  # github.token (to fetch the branch, and in nix.conf). Its result leaves as DATA: a
+  # gzip+base64 patch in a job output, which `finish` applies with `git apply` (it refuses
+  # paths under .git/ and writes through a symlink). Not an artifact: upload-artifact would
+  # run a Node step here holding ACTIONS_RUNTIME_TOKEN, a cache/artifact write credential a
+  # lingering process could read. ASSUMPTION: an ephemeral (hosted) runner; a self-hosted
+  # runs-on that reuses a machine between jobs loses this boundary.
+  pre-land:
+    needs: lockfile
+    if: inputs.pre-land-run != '' && needs.lockfile.outputs.pr-number != ''
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.fetch.outputs.base }}
+      patch: ${{ steps.diff.outputs.patch }}
+    steps:
+      # Not actions/checkout: its post step would run a Node process after the command.
+      - id: fetch
+        name: Fetch the bump PR's branch with the read-only token
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ steps.update.outputs.pull-request-number }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
-          branch=$(gh pr view "$PR_NUMBER" --json headRefName --jq .headRefName)
+          git init -q .
           b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           echo "::add-mask::$b64"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $b64" fetch -q --no-tags origin "refs/heads/$branch"
-          git checkout -q -B "$branch" FETCH_HEAD
-          echo "pre-land: on $branch at $(git rev-parse --short HEAD)"
-          echo "branch=$branch" >>"$GITHUB_OUTPUT"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $b64" fetch -q --no-tags "https://github.com/$REPO" "refs/heads/$BRANCH"
+          git checkout -q -B "$BRANCH" FETCH_HEAD
+          echo "pre-land: on $BRANCH at $(git rev-parse --short HEAD)"
+          echo "base=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
-      # The caller's command: its env is PRE_LAND_RUN only, with no workflow- or job-level env
-      # and no step writing GITHUB_ENV/GITHUB_PATH/nix.conf; tests/pre-land-cases.sh pins all
-      # three, and the exact set of steps that hold the token.
-      - id: pre-land
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - id: run
         name: Run the pre-land command on the bump PR's branch
-        if: inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''
         env:
           PRE_LAND_RUN: ${{ inputs.pre-land-run }}
         run: bash -euo pipefail -c "$PRE_LAND_RUN"
 
+      # The command must leave the fetched commit checked out and its change uncommitted:
+      # `finish` applies the patch on that commit. The cap keeps the patch inside one env var
+      # (Linux's 128 KiB per argument/variable) and the 1 MB job-output limit.
+      - id: diff
+        name: Hand the command's change to finish as a patch
+        env:
+          BRANCH: ${{ inputs.branch }}
+          BASE: ${{ steps.fetch.outputs.base }}
+        run: |
+          set -euo pipefail
+          if [ "$(git symbolic-ref -q --short HEAD)" != "$BRANCH" ] || [ "$(git rev-parse HEAD)" != "$BASE" ]; then
+            echo "::error::pre-land: the command moved HEAD off $BRANCH at $BASE; it must leave its change uncommitted"
+            exit 1
+          fi
+          git add -A
+          if git diff --cached --quiet; then echo "pre-land: no change"; echo "patch=" >>"$GITHUB_OUTPUT"; exit 0; fi
+          git diff --cached --stat
+          patch=$(git diff --cached --binary | gzip -9n | base64 | tr -d '\n')
+          if [ "${#patch}" -gt 100000 ]; then
+            echo "::error::pre-land: the change is ${#patch} bytes gzip+base64, over the 100000 cap"
+            exit 1
+          fi
+          echo "patch=$patch" >>"$GITHUB_OUTPUT"
+
+  # Pushes the command's change (when there is one), arms the PR, and pings the heartbeat.
+  # It runs no code from the repo: a fresh checkout, then `git apply` of the patch as data.
+  # `!cancelled()`, not the default success(): a skipped pre-land job (no pre-land-run, or
+  # no PR) would otherwise skip this job too, and `land` with it.
+  finish:
+    needs: [lockfile, pre-land]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    steps:
+      - name: Fail closed on a missing App key
+        if: needs.lockfile.result == 'success' && needs.lockfile.outputs.pr-number != '' && contains(fromJSON('["success","skipped"]'), needs.pre-land.result)
+        env:
+          HAS_KEY: ${{ secrets.app-private-key != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret app-private-key is empty, so no App token is minted"; exit 1; }'
+
+      - id: app-token
+        if: needs.lockfile.result == 'success' && needs.lockfile.outputs.pr-number != '' && contains(fromJSON('["success","skipped"]'), needs.pre-land.result)
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - id: pre-land-push
         name: Commit and push the pre-land command's change
-        if: inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''
+        if: needs.lockfile.result == 'success' && needs.pre-land.result == 'success' && needs.pre-land.outputs.patch != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          BRANCH: ${{ steps.pre-land-fetch.outputs.branch }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+          BASE: ${{ needs.pre-land.outputs.base }}
+          PATCH_B64: ${{ needs.pre-land.outputs.patch }}
           PRE_LAND_COMMIT_MSG: ${{ inputs.pre-land-commit-msg }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           set -euo pipefail
-          branch=$BRANCH
-          # The command must leave the branch the fetch step checked out, or this would push
-          # some other commit to the PR.
-          [ "$(git symbolic-ref -q --short HEAD)" = "$branch" ] || { echo "::error::pre-land: the command left $branch"; exit 1; }
-          if [ -z "$(git status --porcelain)" ]; then echo "pre-land: no change, nothing pushed"; exit 0; fi
+          # Per command, never persisted: the header lives only in this process's argv.
           b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           echo "::add-mask::$b64"
           auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $b64")
+          git init -q .
+          git "${auth[@]}" fetch -q --no-tags "https://github.com/$REPO" "refs/heads/$BRANCH"
+          git checkout -q -B "$BRANCH" FETCH_HEAD
+          # The patch was made on BASE; if the branch moved since, it is not this patch's to push.
+          [ "$(git rev-parse HEAD)" = "$BASE" ] || { echo "::error::pre-land: $BRANCH moved from $BASE since the command ran"; exit 1; }
+          printf '%s' "$PATCH_B64" | base64 -d | gunzip >"$RUNNER_TEMP/pre-land.patch"
+          git apply --index "$RUNNER_TEMP/pre-land.patch"
           # The App's bot user: <slug>[bot], <user id>+<slug>[bot]@users.noreply.github.com.
           # As GIT_AUTHOR_*/GIT_COMMITTER_*, not `-c user.*`: those env vars, when set, win.
           bot_id=$(gh api "users/${APP_SLUG}[bot]" --jq .id)
           export GIT_AUTHOR_NAME="${APP_SLUG}[bot]" GIT_AUTHOR_EMAIL="${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
           export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          git add -A
           git commit -q -m "$PRE_LAND_COMMIT_MSG"
           # No force: if the branch moved since the fetch, the push fails and the job fails.
-          git "${auth[@]}" push -q origin "HEAD:refs/heads/$branch"
-          echo "pre-land: pushed $(git rev-parse --short HEAD) to $branch"
+          git "${auth[@]}" push -q "https://github.com/$REPO" "HEAD:refs/heads/$BRANCH"
+          echo "pre-land: pushed $(git rev-parse --short HEAD) to $BRANCH"
 
       # No PR when every input was already fresh: the number is empty and this skips.
       - id: land
         name: Arm or merge the bump PR
-        if: inputs.land && steps.update.outputs.pull-request-number != ''
+        if: inputs.land && needs.lockfile.result == 'success' && needs.lockfile.outputs.pr-number != '' && contains(fromJSON('["success","skipped"]'), needs.pre-land.result)
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ steps.update.outputs.pull-request-number }}
+          PR_NUMBER: ${{ needs.lockfile.outputs.pr-number }}
         run: |
           set -euo pipefail
           # ONE copy of this block lives in arm-dependabot.yml, auto-merge.yml,
@@ -398,18 +462,23 @@ jobs:
           exit "$failed"
 
       # Dead man's switch, SCHEDULE ONLY: a manual run would mask a dead scheduler. The
-      # ping key is part of the URL, so the URL is built here and never echoed.
+      # ping key is part of the URL, so the URL is built here and never echoed. The status
+      # is the whole run's: this job's steps and both jobs before it (skipped counts as ok).
       - name: Heartbeat ping
-        if: github.event_name == 'schedule' && inputs.heartbeat-slug != '' && (success() || failure())
+        if: github.event_name == 'schedule' && inputs.heartbeat-slug != '' && !cancelled()
         env:
           PING_KEY: ${{ secrets.hc-ping-key }}
           SLUG: ${{ inputs.heartbeat-slug }}
           JOB_STATUS: ${{ job.status }}
+          LOCKFILE: ${{ needs.lockfile.result }}
+          PRE_LAND: ${{ needs.pre-land.result }}
         run: |
           if [ -z "$PING_KEY" ]; then
             echo "::notice::hc-ping-key unset - heartbeat skipped"
             exit 0
           fi
           suffix=""
-          [ "$JOB_STATUS" = "success" ] || suffix="/fail"
+          for r in "$JOB_STATUS" "$LOCKFILE" "$PRE_LAND"; do
+            case "$r" in success | skipped) ;; *) suffix="/fail" ;; esac
+          done
           curl -fsS -m 10 --retry 3 -o /dev/null "https://hc-ping.com/${PING_KEY}/${SLUG}${suffix}"

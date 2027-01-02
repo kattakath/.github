@@ -39,8 +39,8 @@ part1() { # part1 <workflow file>
     check "the update step does not pass inputs.branch" eq \
       "$("$yq" '.jobs.lockfile.steps[] | select(.id == "update") | .with.branch' "$w")" '${{ inputs.branch }}'
     check "the land step is not gated on inputs.land" eq \
-      "$("$yq" '.jobs.lockfile.steps[] | select(.id == "land") | .if' "$w")" \
-      "inputs.land && steps.update.outputs.pull-request-number != ''"
+      "$("$yq" '.jobs.finish.steps[] | select(.id == "land") | .if' "$w")" \
+      "inputs.land && needs.lockfile.result == 'success' && needs.lockfile.outputs.pr-number != '' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.pre-land.result)"
     check "the input-list step does not read inputs-include" eq \
       "$("$yq" '.jobs.lockfile.steps[] | select(.id == "updatable-inputs") | .env.INCLUDE' "$w")" '${{ inputs.inputs-include }}'
   }
@@ -107,7 +107,7 @@ if [ -z "${LANES_MUTANT:-}${LANES_YAML_MUTANT:-}" ]; then
     mutant "empty include means none" 's/($only | length) == 0 or //' 'FAIL nothing set: every root input'
     mutant "include drops exclude" 's/(\$skip | index(\$k) | not)/true/' 'FAIL include minus exclude'
     mutant "no unknown-name warning" 's/echo "::warning::inputs-include.*$/:/' 'FAIL an unknown include name did not warn'
-    ymutant "land not gated" '(.jobs.lockfile.steps[] | select(.id == "land") | .if) = "steps.update.outputs.pull-request-number != '"''"'"' 'FAIL the land step is not gated on inputs.land'
+    ymutant "land not gated" '(.jobs.finish.steps[] | select(.id == "land") | .if) = "steps.update.outputs.pull-request-number != '"''"'"' 'FAIL the land step is not gated on inputs.land'
     ymutant "branch not passed" 'del(.jobs.lockfile.steps[] | select(.id == "update") | .with.branch)' 'FAIL the update step does not pass inputs.branch'
     ymutant "land off by default" '.on.workflow_call.inputs.land.default = false' 'FAIL land default is not true'
   }
