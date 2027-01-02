@@ -54,7 +54,8 @@ name: update-flake-lock
 # is pushed with the App token (a GITHUB_TOKEN push starts no runs) before `land` arms
 # anything. The token goes on each git command as a header, never into .git/config
 # (zizmor's artipacked check). The caller's command runs in its own step, whose environment
-# never held the App token, and nix.conf carries only the read-only github.token.
+# never held the App token, and nix.conf carries only the read-only github.token: hardening,
+# not a boundary (the pre-land steps' comment names what is still open).
 # Unset (the default), the three pre-land steps are skipped and the job is the one without it
 # (tests/pre-land-cases.sh).
 #
@@ -133,7 +134,8 @@ on:
         description: >-
           Optional shell command run on the bump PR's head branch after the bump and before
           `land`. If it changes the tree, the change is committed as the CI App and pushed
-          with its token. Empty (the default): skipped.
+          with its token. It must leave that branch checked out and its change uncommitted
+          (the push step refuses another branch). Empty (the default): skipped.
         type: string
         required: false
         default: ""
@@ -268,8 +270,12 @@ jobs:
       # THREE STEPS, so the caller's command runs in a step whose environment never held the
       # App token: with one step, `env -u GH_TOKEN` hid it from the command's own environment
       # but not from its parent's (/proc/$PPID/environ, same user). The token is in the fetch
-      # and push steps only, as a per-command git header (argv, never .git/config). This is
-      # hardening, not a sandbox: a hosted runner gives every step passwordless sudo.
+      # and push steps only, as a per-command git header (argv, never .git/config).
+      # HARDENING, NOT A BOUNDARY. The command shares this job, so it can still plant something
+      # a later token-holding step runs or exposes: a .git hook or core.fsmonitor (git in the
+      # push step), a GITHUB_ENV/GITHUB_PATH/BASH_ENV entry, a process that outlives its step
+      # and reads the push's argv; and every step has passwordless sudo. Closing those needs
+      # the command in a job of its own, without the token.
       - id: pre-land-fetch
         name: Check out the bump PR's branch for the pre-land command
         if: inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''
@@ -287,8 +293,9 @@ jobs:
           echo "pre-land: on $branch at $(git rev-parse --short HEAD)"
           echo "branch=$branch" >>"$GITHUB_OUTPUT"
 
-      # The caller's command: no token of the App's in this step's env (tests/pre-land-cases.sh
-      # fails if one is added).
+      # The caller's command: its env is PRE_LAND_RUN only, with no workflow- or job-level env
+      # and no step writing GITHUB_ENV/GITHUB_PATH/nix.conf; tests/pre-land-cases.sh pins all
+      # three, and the exact set of steps that hold the token.
       - id: pre-land
         name: Run the pre-land command on the bump PR's branch
         if: inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != ''

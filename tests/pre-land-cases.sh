@@ -51,6 +51,13 @@ gate="inputs.pre-land-run != '' && steps.update.outputs.pull-request-number != '
     "$("$yq" '.jobs.lockfile.steps[] | select(.id == "pre-land") | .env | keys | join(" ")' "$wf")" PRE_LAND_RUN
   check "the command's step reads a token or secret" eq \
     "$("$yq" '[.jobs.lockfile.steps[] | select(.id == "pre-land") | .. | select(tag == "!!str") | select(test("steps\\.app-token|secrets\\.|github\\.token|GH_TOKEN|GITHUB_TOKEN"))] | length' "$wf")" 0
+  check "a workflow- or job-level env exists (every step would inherit it)" eq \
+    "$("$yq" '((.env // {}) | length) + ((.jobs.lockfile.env // {}) | length)' "$wf")" 0
+  check "the set of steps that hold the App token or a secret changed" eq \
+    "$("$yq" '[.jobs.lockfile.steps[] | select([.. | select(tag == "!!str") | select(test("steps\\.app-token\\.outputs\\.token|secrets\\."))] | length > 0) | (.id // .uses // .name)] | join(" ")' "$wf")" \
+    "Fail closed on a missing App key app-token actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 update pre-land-fetch pre-land-push land Heartbeat ping"
+  check "a step writes GITHUB_ENV, GITHUB_PATH or nix.conf (a way into later steps)" eq \
+    "$("$yq" '[.jobs.lockfile.steps[].run // "" | select(test("GITHUB_ENV|GITHUB_PATH|nix\\.conf"))] | length' "$wf")" 0
   check "nix.conf gets the App token" eq \
     "$("$yq" '[.jobs.lockfile.steps[] | select((.uses // "") | test("^cachix/install-nix-action@")) | .. | select(tag == "!!str") | select(test("app-token|access-tokens|github_access_token"))] | length' "$wf")" 0
   check "install-nix-action is gone (the nix.conf check would be vacuous)" eq \
@@ -162,6 +169,15 @@ if [ -z "${1:-}" ]; then
     ymutant "the command step ungated" '(.jobs.lockfile.steps[] | select(.id == "pre-land") | .if) = "always()"' 'FAIL the pre-land step is not gated on pre-land-run'
     ymutant "the push step moved after land" '.jobs.lockfile.steps |= ([.[] | select(.id != "pre-land-push")] + [.[] | select(.id == "pre-land-push")])' 'FAIL the pre-land steps are not right between update and land'
     ymutant "another step reads pre-land-run" '(.jobs.lockfile.steps[] | select(.id == "updatable-inputs") | .env.SNEAK) = "${{ inputs.pre-land-run }}"' 'FAIL a step other than the pre-land ones reads a new input'
+    ymutant "a job-level env with the secret" '.jobs.lockfile.env.K = "${{ secrets.app-private-key }}"' 'FAIL a workflow- or job-level env exists'
+    ymutant "a workflow-level env with the token" '.env.K = "${{ steps.app-token.outputs.token }}"' 'FAIL a workflow- or job-level env exists'
+    ymutant "a new step exports the token via GITHUB_ENV" '.jobs.lockfile.steps |= [.[0], .[1], {"env": {"T": "${{ steps.app-token.outputs.token }}"}, "run": "echo \"T=$T\" >> \"$GITHUB_ENV\""}] + .[2:]' 'FAIL the set of steps that hold the App token or a secret changed'
+    ymutant "a token-less step writes GITHUB_PATH" '.jobs.lockfile.steps |= [.[0], {"run": "echo /tmp/x >> \"$GITHUB_PATH\""}] + .[1:]' 'FAIL a step writes GITHUB_ENV, GITHUB_PATH or nix.conf'
+    ymutant "a step appends to nix.conf" '.jobs.lockfile.steps |= [.[0], {"run": "echo x | sudo tee -a /etc/nix/nix.conf"}] + .[1:]' 'FAIL a step writes GITHUB_ENV, GITHUB_PATH or nix.conf'
+    ymutant "the fetch step ungated" '(.jobs.lockfile.steps[] | select(.id == "pre-land-fetch") | .if) = "always()"' 'FAIL the pre-land-fetch step is not gated on pre-land-run'
+    ymutant "the push step ungated" '(.jobs.lockfile.steps[] | select(.id == "pre-land-push") | .if) = "always()"' 'FAIL the pre-land-push step is not gated on pre-land-run'
+    ymutant "install-nix-action dropped" 'del(.jobs.lockfile.steps[] | select((.uses // "") | test("^cachix/install-nix-action@")))' 'FAIL install-nix-action is gone'
+    mutant "the fetch persists the header" 'git checkout -q -B "$branch" FETCH_HEAD' 'git checkout -q -B "$branch" FETCH_HEAD; git config http.https://github.com/.extraheader "AUTHORIZATION: basic $b64"' 'FAIL the token was written to .git/config'
     mutant "no fetch of the PR branch" 'git checkout -q -B "$branch" FETCH_HEAD' ':' 'FAIL the command changes the tree'
     mutant "bot identity not exported (env wins)" 'export GIT_AUTHOR_NAME="${APP_SLUG}[bot]"' ': GIT_AUTHOR_NAME="${APP_SLUG}[bot]"' "FAIL the commit is not by the App's bot"
     mutant "no change check" 'if [ -z "$(git status --porcelain)" ]' 'if false' 'FAIL the command changes nothing'
