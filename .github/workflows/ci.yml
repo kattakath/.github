@@ -136,6 +136,9 @@ jobs:
       # pr-steward.yml + scripts/pr-steward-plan.sh: who is armed (never a fork), tokens for
       # named repos only, a dry run writes nothing, red and stuck PRs reported, vs a stub gh.
       - run: bash tests/pr-steward-cases.sh
+      # actions/steward-clock (pr-steward's second clock) vs a stub gh, and its two call
+      # sites: auto-merge.yml kicks, arm-dependabot.yml ticks, both never red.
+      - run: bash tests/steward-clock-cases.sh
       # action.yml itself, end to end: inputs -> env, $GITHUB_ACTION_PATH, the default token.
       # state=ok on a title no issue has is one read and no write.
       - uses: ./actions/issue-keeper

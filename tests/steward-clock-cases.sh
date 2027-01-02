@@ -134,9 +134,11 @@ for f in auto-merge arm-dependabot; do
   check "$f.yml does not call steward-clock pinned by sha" test "$(clock_steps "$W/$f.yml")" = 1
   check "$f.yml's steward-clock step is not continue-on-error" test \
     "$(y '.jobs[].steps[] | select(.uses // "" | test("steward-clock@")) | .["continue-on-error"]' "$W/$f.yml")" = true
-  check "$f.yml's clock token is not scoped to kattakath/.github (actions+issues write)" test \
-    "$(y '.jobs[].steps[] | select(.id == "clock-token") | .with | [.owner, .repositories, .["permission-actions"], .["permission-issues"]] | join(" ")' "$W/$f.yml")" \
-    = "kattakath .github write write"
+  want="kattakath .github write write"
+  [ "$f" = arm-dependabot ] || want="kattakath .github write " # a kick needs no issues
+  check "$f.yml's clock token is not scoped to kattakath/.github (actions write; issues write for tick)" test \
+    "$(y '.jobs[].steps[] | select(.id == "clock-token") | .with | [.owner, .repositories, .["permission-actions"], .["permission-issues"] // ""] | join(" ")' "$W/$f.yml")" \
+    = "$want"
   check "$f.yml's clock token is not continue-on-error" test \
     "$(y '.jobs[].steps[] | select(.id == "clock-token") | .["continue-on-error"]' "$W/$f.yml")" = true
 done

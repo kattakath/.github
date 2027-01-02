@@ -169,3 +169,34 @@ jobs:
             esac
           done <<<"$plan"
           exit "$failed"
+
+  # A second clock for kattakath/.github's pr-steward.yml, whose hourly cron GitHub never
+  # fired (actions/steward-clock). Each same-repo PR event dispatches a pass, so a PR opened
+  # or pushed by any allowed author is armed within minutes; GitHub merges it once `gate` is
+  # green. Not on a fork or a Dependabot event: neither gets the App key. Never red: both
+  # steps are continue-on-error (the staleness issue arm-dependabot.yml keeps is the alarm).
+  kick:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Fail closed on a missing App key
+        env:
+          HAS_KEY: ${{ secrets.app-private-key != '' }}
+        run: '[ "$HAS_KEY" = true ] || { echo "::error::secret app-private-key is empty, so no App token is minted"; exit 1; }'
+      - id: clock-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: kattakath
+          repositories: .github
+          permission-actions: write
+      - if: steps.clock-token.outputs.token != ''
+        continue-on-error: true
+        uses: kattakath/.github/actions/steward-clock@21a05c0699c10f4982fb2f9ed08bd712d0880599 # v1.12.0
+        with:
+          mode: kick
+          token: ${{ steps.clock-token.outputs.token }}
